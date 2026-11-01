@@ -65,6 +65,7 @@ class AssistantController {
                 actions: msg.actions || [],
                 suggestions: msg.suggestions || [],
                 location_card: msg.location_card || null,
+                location_cards: msg.location_cards || null,
               }, false);
             }
           }
@@ -281,6 +282,15 @@ class AssistantController {
                   if (event.suggestions) {
                     meta.suggestions = event.suggestions;
                   }
+                  if (Array.isArray(event.location_cards) && event.location_cards.length > 0) {
+                    meta.location_cards = event.location_cards;
+                  }
+                  if (event.location_card) {
+                    meta.location_card = event.location_card;
+                  }
+                  if (Array.isArray(event.actions) && event.actions.length > 0) {
+                    meta.actions = event.actions;
+                  }
                 }
               } catch (e) {
                 console.warn('[AssistantController] SSE chunk parse error:', e);
@@ -297,11 +307,23 @@ class AssistantController {
               this._renderFollowupsIntoElement(botMsgEl, meta.suggestions);
             }
 
-            // Save in session history
+            // Save in session history and UI message cache
             if (accumulatedText) {
               this.sessionHistory.push({ role: 'assistant', content: accumulatedText });
               if (this.sessionHistory.length > 10) {
                 this.sessionHistory = this.sessionHistory.slice(-10);
+              }
+              this.savedMessages.push({
+                role: 'bot',
+                text: accumulatedText,
+                location_cards: meta.location_cards || null,
+                location_card: meta.location_card || null,
+                actions: meta.actions || [],
+                suggestions: meta.suggestions || [],
+                timestamp: Date.now()
+              });
+              if (this.savedMessages.length > 40) {
+                this.savedMessages = this.savedMessages.slice(-40);
               }
               this._saveChatState();
             }

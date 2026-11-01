@@ -48,6 +48,7 @@ FALLBACK_GENERATION_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
 ]
 MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "4.0"))
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini_worker")
@@ -356,15 +357,17 @@ def count_campus_entities(entity_type: str) -> Dict[str, Any]:
     return get_campus_data_loader().count_campus_entities(entity_type)
 
 
-def _build_generate_config() -> Any:
-    """Builds GenerateContentConfig with thinking disabled (budget=0) and AFC disabled."""
+def _build_generate_config(model_name: Optional[str] = None) -> Any:
+    """Builds GenerateContentConfig with thinking disabled (budget=0) where supported, and AFC disabled."""
     cfg_kwargs: Dict[str, Any] = {"system_instruction": SYSTEM_INSTRUCTION}
     if hasattr(types, "AutomaticFunctionCallingConfig"):
         try:
             cfg_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
         except Exception:
             pass
-    if hasattr(types, "ThinkingConfig"):
+    # ThinkingConfig is only supported on full reasoning/flash models, NOT on -lite models
+    is_lite = bool(model_name and "-lite" in model_name.lower())
+    if not is_lite and hasattr(types, "ThinkingConfig"):
         try:
             cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         except Exception:
@@ -497,7 +500,7 @@ def generate_reply_stream(
             except Exception as ex:
                 q.put(("error", ex))
 
-        cfg = _build_generate_config()
+        cfg = _build_generate_config(model_name)
         worker_thread = threading.Thread(
             target=stream_worker,
             args=(model_name, prompt, cfg),
@@ -505,9 +508,10 @@ def generate_reply_stream(
         )
         worker_thread.start()
 
-        # Wait for first item with fail-fast timeout
+        # Allow 6.0s for heavier models (e.g. 3.8-flash) or initial cold start
+        eff_timeout = max(timeout_sec, 6.0) if ("3.8" in model_name or "pro" in model_name) else timeout_sec
         try:
-            tag, val = q.get(timeout=timeout_sec)
+            tag, val = q.get(timeout=eff_timeout)
             if tag == "error":
                 raise val
             if tag == "chunk":
@@ -521,9 +525,13 @@ def generate_reply_stream(
                     raise val
                 if tag == "chunk":
                     yield val
+        except queue.Empty:
+            stop_worker.set()
+            logger.warning(f"[GeminiClient] Streaming model '{model_name}' timed out waiting for response (after {eff_timeout}s). Trying fallback...")
+            continue
         except Exception as e:
             stop_worker.set()
-            logger.warning(f"[GeminiClient] Streaming model '{model_name}' failed or timed out: {e}. Trying fallback...")
+            logger.warning(f"[GeminiClient] Streaming model '{model_name}' failed: {e}. Trying fallback...")
             continue
 
     # All models failed, yield grounded fallback

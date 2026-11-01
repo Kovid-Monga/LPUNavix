@@ -1,9 +1,10 @@
 import re
 import json
 import logging
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, Generator, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from api.data_loader import CampusDataLoader, get_campus_data_loader, haversine_distance_m
@@ -75,11 +76,14 @@ class LocationCard(BaseModel):
     code: Optional[str] = None
     hours: Optional[str] = None
     category: Optional[str] = None
+    coordinates: Optional[List[float]] = None
+    actions: Optional[List[MapAction]] = None
 
 
 class AgentChatResponse(BaseModel):
     reply: str
     location_card: Optional[LocationCard] = None
+    location_cards: Optional[List[LocationCard]] = None
     actions: List[MapAction] = []
     suggestions: List[str] = []
     last_entity: Optional[Dict[str, Any]] = None
@@ -132,6 +136,189 @@ def is_location_proximity_query(text: str) -> bool:
     ))
 
 
+def build_individual_location_cards(
+    entities: List[Dict[str, Any]],
+    user_location: Optional[UserLocation] = None,
+    default_category: Optional[str] = None
+) -> List[LocationCard]:
+    """
+    Renders individual cards for every matching entity if total count is 3 or fewer.
+    If more than 3 entities match, returns an empty list (no cards).
+    Each individual card includes its own View on Map and Get Directions action buttons.
+    Never combines multiple locations into one generic card.
+    """
+    if not entities or len(entities) > 3:
+        return []
+
+    cards: List[LocationCard] = []
+    for item in entities:
+        name = item.get("name", "Campus Location")
+        coords = (
+            item.get("centerCoords")
+            or item.get("coordinates")
+            or item.get("coords")
+            or ([item["lat"], item["lng"]] if item.get("lat") and item.get("lng") else None)
+        )
+        if not coords and item.get("data"):
+            d = item["data"]
+            coords = d.get("centerCoords") or d.get("coordinates") or ([d["lat"], d["lng"]] if d.get("lat") and d.get("lng") else None)
+
+        card_actions: List[MapAction] = []
+        if coords:
+            card_actions.append(MapAction(
+                action_type="FLY_TO_LOCATION",
+                coordinates=coords,
+                label=name,
+                auto_execute=False
+            ))
+            card_actions.append(MapAction(
+                action_type="SET_DIRECTIONS",
+                start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"} if user_location else None,
+                end={"lat": coords[0], "lng": coords[1], "label": name},
+                label=name,
+                auto_execute=False
+            ))
+
+        card = LocationCard(
+            title=name,
+            subtitle=item.get("type") or item.get("groupName") or (default_category.title() if default_category else "Campus Facility"),
+            location=item.get("floor") or item.get("location") or "LPU Campus",
+            hours=item.get("hours") or "Open during campus hours",
+            category=item.get("category") or default_category or "locations",
+            coordinates=coords if coords else None,
+            actions=card_actions
+        )
+        cards.append(card)
+
+    return cards
+
+
+def select_location_cards(
+    selected_ids: List[str],
+    candidate_records: List[Dict[str, Any]],
+    dl: CampusDataLoader,
+    user_location: Optional[UserLocation] = None,
+    reply_text: Optional[str] = None
+) -> List[LocationCard]:
+    """
+    Intelligent Card-Selection Tool:
+    Allows Gemini to decide whether information cards should be displayed,
+    and select relevant entities strictly from verified database records.
+    - Validates each ID against candidate_records and data.js.
+    - Whenever Gemini provides location information, descriptions, directions,
+      or recommendations for verified campus entities, generates separate individual
+      cards for each relevant entity (up to 3).
+    - Supports direct entity queries (e.g. 'tcp', 'where is tpc'), location lookups,
+      and recommendation queries alike.
+    - Incidental mentions (not actual entity/location descriptions) do not receive cards.
+    - Rejects any fabricated or hallucinated entity ID.
+    - Populates individual LocationCards strictly from verified database records.
+    - Strict count rule:
+        * 1 <= count <= 3: renders individual cards for each entity with View on Map and Get Directions.
+        * count > 3 or count == 0: returns empty list (0 cards).
+        * Never combines multiple locations into one generic card.
+    """
+    candidates_by_id: Dict[str, Dict[str, Any]] = {}
+    for r in candidate_records:
+        eid = r.get("id") or r.get("source_id") or r.get("doc_id")
+        if eid:
+            clean_eid = str(eid).strip().lower()
+            candidates_by_id[clean_eid] = r
+            if "::" in clean_eid:
+                candidates_by_id[clean_eid.split("::")[-1].strip().lower()] = r
+        if r.get("name"):
+            candidates_by_id[str(r["name"]).strip().lower()] = r
+
+    chosen_ids = list(selected_ids or [])
+
+    # If reply_text is provided, detect verified candidate entities mentioned or located in response
+    if reply_text and candidate_records:
+        text_lower = reply_text.lower()
+        for r in candidate_records:
+            eid = str(r.get("id") or r.get("source_id") or "").lower()
+            rname = str(r.get("name") or "").lower()
+
+            # Map floor sub-records of TPC to parent office
+            target_id = eid
+            if eid.startswith("office-tpc-32-floor") or "tpc (placement cell)" in rname:
+                target_id = "office-tpc-32"
+
+            aliases_to_check = [eid, rname]
+            if "division of student relationship" in rname or "dsr" in eid or "career services" in eid:
+                aliases_to_check.extend([
+                    "division of student relationship", "division of student welfare",
+                    "division of career services", "dsr", "dsw", "career services", "student relationship"
+                ])
+            if "training & placement" in rname or "training and placement" in rname or "tpc" in eid or target_id == "office-tpc-32":
+                aliases_to_check.extend([
+                    "training & placement cell", "training and placement cell", "training & placement",
+                    "training and placement", "placement cell", "tpc", "tcp", "block 32"
+                ])
+            if "central library" in rname or "library" in eid:
+                aliases_to_check.extend(["central library", "library"])
+            if "baldev raj mittal" in rname:
+                aliases_to_check.extend(["baldev raj mittal", "mittal park"])
+            if "shanti devi" in rname:
+                aliases_to_check.extend(["shanti devi mittal", "shanti devi"])
+            if "unipolis" in rname:
+                aliases_to_check.extend(["unipolis"])
+            if "unimall" in rname:
+                aliases_to_check.extend(["unimall", "uni mall"])
+            if "uni-health-center" in eid or "health center" in rname:
+                aliases_to_check.extend(["uni health center", "health center", "hospital", "clinic"])
+
+            # Check if mentioned in reply text
+            for alias in aliases_to_check:
+                if alias and len(alias) >= 3 and alias in text_lower:
+                    # Filter out incidental negative/exclusion mentions
+                    neg_pattern = r"(?:not|never|neither|instead of|other than|unlike|apart from)[^.!?\n]*\b" + re.escape(alias) + r"\b"
+                    if not re.search(neg_pattern, text_lower):
+                        if target_id and target_id not in [c.lower() for c in chosen_ids]:
+                            chosen_ids.append(target_id)
+                    break
+
+    if not chosen_ids:
+        return []
+
+    resolved_entities: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for raw_id in chosen_ids:
+        clean_id = str(raw_id).strip().lower()
+        if not clean_id or clean_id in ["none", "no", "null", "false", "cards", "card", "n/a", "[]"]:
+            continue
+        if clean_id.startswith("office-tpc-32-floor"):
+            clean_id = "office-tpc-32"
+
+        if clean_id in seen_ids:
+            continue
+
+        # 1. Lookup in candidate records
+        entity = candidates_by_id.get(clean_id)
+        # 2. Lookup in verified data.js database
+        if not entity or clean_id == "office-tpc-32":
+            verified = dl.get_verified_entity(clean_id)
+            if verified:
+                entity = {**verified, **(entity or {})}
+
+        if entity:
+            ent_id = entity.get("id") or clean_id
+            if ent_id in seen_ids:
+                continue
+            seen_ids.add(ent_id)
+            seen_ids.add(clean_id)
+            if not entity.get("lat") and not entity.get("coordinates") and not entity.get("centerCoords"):
+                base_ent = dl.get_verified_entity(clean_id)
+                if base_ent:
+                    entity = {**base_ent, **entity}
+            resolved_entities.append(entity)
+
+    # Strictly enforce: if > 3 entities, generate 0 cards
+    if len(resolved_entities) > 3 or len(resolved_entities) == 0:
+        return []
+
+    return build_individual_location_cards(resolved_entities, user_location)
+
 def get_multi_entity_candidates(query: str, dl: CampusDataLoader) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """
     Detects facility types with multiple matching locations in data.js
@@ -140,7 +327,7 @@ def get_multi_entity_candidates(query: str, dl: CampusDataLoader) -> Tuple[List[
     q = query.strip().lower()
 
     # 1. Auditoriums
-    if re.search(r"\b(auditorium|auditoriums|audi)\b", q):
+    if re.search(r"\b(audit[a-z]*|audi|audis)\b", q):
         if not any(specific in q for specific in ["shanti", "devi", "baldev", "baldevraj", "unipolis"]):
             auds = [
                 loc for loc in dl.locations
@@ -199,53 +386,35 @@ def is_filler_or_ack(text: str) -> bool:
     return any(re.match(pat, clean) for pat in FILLER_PATTERNS)
 
 
-def _parse_llm_response(content: str, default_questions: Optional[List[str]] = None) -> Tuple[str, List[str]]:
-    """Separates the reply text from the exactly 2 follow-up questions (Q1 and Q2)."""
-    raw = content.strip()
-    q1 = None
-    q2 = None
+def _parse_llm_response(
+    raw_reply: str,
+    default_questions: Optional[List[str]] = None
+) -> Tuple[str, List[str], List[str]]:
+    """
+    Parses LLM response to extract:
+    1. Clean chat text (stripped of Q1/Q2 and CARDS: lines)
+    2. Suggested follow-up questions
+    3. Selected entity IDs for the Card Selection Tool
+    """
+    selected_card_ids: List[str] = []
 
-    q1_match = re.search(
-        r"(?:^|\b|\n)(?:q1|q\.1|question\s*1|\[q1\])\s*[:\-\)]\s*(.*?)(?=(?:^|\b|\n)(?:q2|q\.2|question\s*2|\[q2\])\s*[:\-\)]|$)",
-        raw,
-        re.I | re.DOTALL
-    )
-    if q1_match:
-        q1 = q1_match.group(1).strip()
-        q2_match = re.search(
-            r"(?:^|\b|\n)(?:q2|q\.2|question\s*2|\[q2\])\s*[:\-\)]\s*(.*?)$",
-            raw,
-            re.I | re.DOTALL
-        )
-        if q2_match:
-            q2 = q2_match.group(1).strip()
-    else:
-        m_inline_num = re.search(r"(?:^|\b|\n)1[\.\)]\s+(.+?\?)\s*2[\.\)]\s+(.+?)$", raw, re.DOTALL)
-        if m_inline_num:
-            q1 = m_inline_num.group(1).strip()
-            q2 = m_inline_num.group(2).strip()
-        else:
-            lines = [l.strip() for l in raw.split("\n") if l.strip()]
-            for l in lines:
-                m1 = re.match(r"^(?:q1|q\.1|question\s*1|1[\.\)])[:\s\-]+(.*)$", l, re.I)
-                m2 = re.match(r"^(?:q2|q\.2|question\s*2|2[\.\)])[:\s\-]+(.*)$", l, re.I)
-                if m1 and not q1:
-                    q1 = m1.group(1).strip()
-                elif m2 and not q2:
-                    q2 = m2.group(1).strip()
+    # 1. Extract CARDS: directive
+    m_cards = re.search(r"(?i)(?:^|\n)\s*CARDS?\s*:\s*(\[[^\]]*\]|[^\r\n]+)", raw_reply)
+    if m_cards:
+        card_content = m_cards.group(1).strip()
+        raw_reply = re.sub(r"(?i)(?:^|\n)\s*CARDS?\s*:[^\r\n]*", "", raw_reply).strip()
+        if card_content.lower() not in ["none", "no", "null", "[]", "n/a", "no_card", "false"]:
+            raw_tokens = re.findall(r"[\w\-]+", card_content)
+            selected_card_ids = [t for t in raw_tokens if t.lower() not in ["cards", "card", "none", "null", "and"]]
 
-    # Cut off follow-up indicators from reply body
-    reply_cut_patterns = [
-        r"(?:\n\s*|\A\s*)(?:suggested\s+|follow[\-\s]?up\s+)+questions?[:\s\-]*",
-        r"(?:\n\s*|\A\s*)(?:q1|q\.1|question\s*1|\[q1\])\s*[:\-\)]",
-        r"(?:\n\s*)(?:1[\.\)]\s+[^?\n]+\?\s*\n\s*2[\.\)]\s+[^?\n]+\?)",
-    ]
-    raw_reply = raw
-    for pat in reply_cut_patterns:
-        parts = re.split(pat, raw_reply, maxsplit=1, flags=re.I)
-        if len(parts) > 1 and len(parts[0].strip()) > 10:
-            raw_reply = parts[0].strip()
+    # 2. Extract Q1 and Q2
+    m_q1 = re.search(r"(?i)(?:^|\n)\s*(?:Q1|Question\s*1)\s*[:\-]\s*(.+?)(?=\n|$)", raw_reply)
+    m_q2 = re.search(r"(?i)(?:^|\n)\s*(?:Q2|Question\s*2)\s*[:\-]\s*(.+?)(?=\n|$)", raw_reply)
 
+    q1 = m_q1.group(1).strip() if m_q1 else None
+    q2 = m_q2.group(1).strip() if m_q2 else None
+
+    # Strip Q1/Q2 markers and trailers
     raw_reply = re.sub(r"^(?:reply|assistant|response|answer)\b[:\s\-]*", "", raw_reply, flags=re.I).strip()
     raw_reply = re.sub(r"(?:\n\s*)(?:suggested\s+|follow[\-\s]?up\s+)+questions?[\s\:]*$", "", raw_reply, flags=re.I).strip()
     raw_reply = re.sub(r"(?:\n\s*)(?:q1|q2|question\s*1|question\s*2)\b.*$", "", raw_reply, flags=re.I | re.DOTALL).strip()
@@ -278,7 +447,7 @@ def _parse_llm_response(content: str, default_questions: Optional[List[str]] = N
             if dq not in final_questions:
                 final_questions.append(dq)
 
-    return clean_reply, final_questions[:2]
+    return clean_reply, final_questions[:2], selected_card_ids
 
 
 def generate_dynamic_reply(
@@ -287,10 +456,11 @@ def generate_dynamic_reply(
     match_quality: str,
     history: Optional[List[Dict[str, Any]]] = None,
     default_questions: Optional[List[str]] = None
-) -> Tuple[str, List[str]]:
+) -> Tuple[str, List[str], List[str]]:
     """
     Generates response dynamically via Gemini when online;
     falls back cleanly to existing offline response when Gemini is offline.
+    Returns (reply_text, suggestions, selected_card_ids).
     """
     client = gemini_client.get_client()
     if client is not None:
@@ -306,10 +476,51 @@ def generate_dynamic_reply(
         except Exception as e:
             logger.warning(f"[Agent] Online Gemini generation failed: {e}. Using offline fallback.")
 
-    # Offline fallback (Preserved from gemini_client._format_grounded_fallback)
     offline_reply = gemini_client._format_grounded_fallback(user_query, context_records, match_quality)
-    fallback_qs = default_questions[:2] if default_questions else ["Where is the Central Library?", "Where is Block 34?"]
-    return offline_reply, fallback_qs
+    clean_reply, fallback_qs, fb_ids = _parse_llm_response(offline_reply, default_questions)
+    if not fb_ids and match_quality == "confident" and len(context_records) == 1:
+        single_id = context_records[0].get("id") or context_records[0].get("source_id")
+        if single_id:
+            fb_ids = [single_id]
+    return clean_reply, fallback_qs, fb_ids
+
+
+def generate_dynamic_reply_stream(
+    user_query: str,
+    context_records: List[Dict[str, Any]],
+    match_quality: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    default_questions: Optional[List[str]] = None
+) -> Generator[Dict[str, Any], None, None]:
+    """
+    Yields progressive streaming chunks using Gemini's generate_content_stream(),
+    and finishes with parsed reply text, suggestions, and card selections.
+    """
+    accumulated_chunks: List[str] = []
+    try:
+        for chunk in gemini_client.generate_reply_stream(
+            question=user_query,
+            context_records=context_records,
+            match_quality=match_quality,
+            history=history
+        ):
+            accumulated_chunks.append(chunk)
+            yield {"type": "chunk", "text": chunk}
+    except Exception as e:
+        logger.warning(f"[Agent] Streaming generation failed: {e}")
+
+    full_text = "".join(accumulated_chunks).strip()
+    if full_text and len(full_text) > 5:
+        clean_reply, final_qs, selected_card_ids = _parse_llm_response(full_text, default_questions)
+    else:
+        offline_reply = gemini_client._format_grounded_fallback(user_query, context_records, match_quality)
+        clean_reply, final_qs, selected_card_ids = _parse_llm_response(offline_reply, default_questions)
+        if not selected_card_ids and match_quality == "confident" and len(context_records) == 1:
+            single_id = context_records[0].get("id") or context_records[0].get("source_id")
+            if single_id:
+                selected_card_ids = [single_id]
+
+    yield {"type": "done", "reply": clean_reply, "suggestions": final_qs, "selected_card_ids": selected_card_ids}
 
 
 # Multi-point routing helpers
@@ -370,118 +581,69 @@ def resolve_location_token(token: str, dl: CampusDataLoader) -> Optional[Tuple[L
     return None
 
 
-def extract_navigation_route_via_llm(msg: str) -> Optional[Dict[str, Any]]:
-    client = gemini_client.get_client()
-    if client is None:
-        return None
-    try:
-        cfg_kwargs: Dict[str, Any] = {
-            "system_instruction": (
-                "You are a campus navigation intent parser for Lovely Professional University (LPU). "
-                "Analyze the user's message and determine if they are requesting navigation, directions, a path, or a route from one location to another. "
-                "Extract the origin location, the destination location, and any intermediate stops mentioned. "
-                "Return JSON ONLY: {\"is_navigation\": bool, \"origin\": str or null, \"destination\": str or null, \"stops\": []} "
-                "Do not invent locations. If the user mentions starting from 'my location', 'here', or 'current location', set origin to 'Your Location'."
-            )
-        }
-        if hasattr(types, "AutomaticFunctionCallingConfig"):
-            try:
-                cfg_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
-            except Exception:
-                pass
-        if hasattr(types, "ThinkingConfig"):
-            try:
-                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
-            except Exception:
-                pass
-
-        resp = client.models.generate_content(
-            model=gemini_client.GENERATION_MODEL,
-            contents=f"Extract navigation intent: \"{msg}\"",
-            config=types.GenerateContentConfig(**cfg_kwargs)
-        )
-        if resp and resp.text:
-            raw = re.sub(r"^```(?:json)?\s*", "", resp.text.strip(), flags=re.M)
-            raw = re.sub(r"\s*```$", "", raw, flags=re.M).strip()
-            parsed = json.loads(raw)
-            if parsed.get("is_navigation") and (parsed.get("destination") or parsed.get("origin")):
-                return parsed
-    except Exception as e:
-        logger.debug(f"[Agent] LLM Route extraction skipped: {e}")
-    return None
-
-
 def extract_navigation_route(msg: str, dl: CampusDataLoader, user_location: Optional[UserLocation]) -> Optional[Dict[str, Any]]:
+    """
+    Fast local regex-based navigation route extractor.
+    Eliminates secondary LLM calls and extracts origin, destination, and stops in <1ms.
+    """
     clean = msg.strip()
     clean_lower = clean.lower()
 
-    # Regex heuristic for fast matching
-    m = re.search(
-        r"(?:from\s+([^,]+?)\s+to\s+([^,]+?)(?:\s+via\s+([^,]+))?|direction(?:s)?\s+of\s+([^,]+?)\s+to\s+([^,]+)|route\s+from\s+([^,]+?)\s+to\s+([^,]+)|how\s+to\s+reach\s+([^,]+?)\s+from\s+([^,]+))(?=$|[?.!])",
-        clean_lower
-    )
-    if m:
-        groups = m.groups()
-        orig_str, dest_str, via_str = "", "", ""
-        if groups[0] and groups[1]:
-            orig_str, dest_str, via_str = groups[0], groups[1], groups[2] or ""
-        elif groups[3] and groups[4]:
-            orig_str, dest_str = groups[3], groups[4]
-        elif groups[5] and groups[6]:
-            orig_str, dest_str = groups[5], groups[6]
-        elif groups[7] and groups[8]:
-            dest_str, orig_str = groups[7], groups[8]
+    patterns = [
+        r"(?:from\s+([^,]+?)\s+to\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+        r"(?:route\s+(?:from\s+)?([^,]+?)\s+to\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+        r"(?:(?:directions?|direction|path|navigation|way)\s+(?:from\s+)?([^,]+?)\s+to\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+        r"(?:(?:directions?|direction|route|path|way)\s+(?:to|for)\s+([^,]+?)\s+from\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+        r"(?:how\s+(?:do\s+i|can\s+i|to)\s+(?:reach|get\s+to|go\s+to|walk\s+to)\s+([^,]+?)\s+from\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+        r"(?:(?:take|guide|navigate|lead)\s+me\s+to\s+([^,]+?)\s+from\s+([^,]+?)(?:\s+via\s+([^,]+))?)(?=$|[?.!])",
+    ]
 
-        orig_res = resolve_location_token(orig_str, dl) if orig_str else None
-        dest_res = resolve_location_token(dest_str, dl) if dest_str else None
+    orig_str, dest_str, via_str = "", "", ""
+    for idx, pat in enumerate(patterns):
+        m = re.search(pat, clean_lower)
+        if m:
+            g = m.groups()
+            if idx in (3, 4, 5):
+                dest_str, orig_str, via_str = g[0], g[1], (g[2] if len(g) > 2 else "") or ""
+            else:
+                orig_str, dest_str, via_str = g[0], g[1], (g[2] if len(g) > 2 else "") or ""
+            break
 
-        if orig_str and any(k in orig_str.lower() for k in ["my location", "current location", "here", "where i am"]):
-            if user_location:
-                orig_res = ([user_location.lat, user_location.lng], "Your Location", "gps")
+    if not (orig_str and dest_str):
+        single_m = re.search(r"\b(?:take\s+me\s+to|guide\s+me\s+to|navigate\s+to|directions?\s+to|route\s+to|path\s+to|way\s+to|how\s+to\s+(?:reach|get\s+to|walk\s+to))\s+([^,?.!]+)", clean_lower)
+        if single_m:
+            candidate_dest = single_m.group(1).strip()
+            start_m = re.search(r"(?:starting\s+from|from|at)\s+([^,?.!]+)", clean_lower)
+            if start_m and start_m.group(1).strip() != candidate_dest:
+                orig_str = start_m.group(1).strip()
+                dest_str = candidate_dest
+            elif user_location:
+                orig_str = "my location"
+                dest_str = candidate_dest
 
-        if orig_res and dest_res:
-            stops_list = []
-            if via_str:
-                v_res = resolve_location_token(via_str, dl)
-                stops_list.append(v_res[1] if v_res else via_str.strip())
-            return {
-                "origin": orig_res,
-                "destination": dest_res,
-                "stops": stops_list
-            }
+    if not (orig_str and dest_str):
+        return None
 
-    # Fallback to LLM parser if phrasing was conversational
-    has_nav_phrase = bool(re.search(
-        r"\b(?:route|directions?|navigate|navigation|how to (?:go|reach|walk|get)|way to|path to|take me to|walk to|reach|head over to|get to)\b",
-        clean_lower
-    ))
-    if has_nav_phrase:
-        llm_nav = extract_navigation_route_via_llm(clean)
-        if llm_nav:
-            raw_orig = (llm_nav.get("origin") or "").strip()
-            raw_dest = (llm_nav.get("destination") or "").strip()
-            raw_stops = llm_nav.get("stops") or []
+    orig_res = resolve_location_token(orig_str, dl) if orig_str else None
+    dest_res = resolve_location_token(dest_str, dl) if dest_str else None
 
-            orig_resolved = resolve_location_token(raw_orig, dl) if raw_orig else None
-            dest_resolved = resolve_location_token(raw_dest, dl) if raw_dest else None
+    if orig_str and any(k in orig_str.lower() for k in ["my location", "current location", "here", "where i am"]):
+        if user_location:
+            orig_res = ([user_location.lat, user_location.lng], "Your Location", "gps")
 
-            if raw_orig and any(k in raw_orig.lower() for k in ["my location", "current location", "here", "where i am"]):
-                if user_location:
-                    orig_resolved = ([user_location.lat, user_location.lng], "Your Location", "gps")
+    if not orig_res and user_location and dest_res:
+        orig_res = ([user_location.lat, user_location.lng], "Your Location", "gps")
 
-            if not orig_resolved and user_location and dest_resolved:
-                orig_resolved = ([user_location.lat, user_location.lng], "Your Location", "gps")
-
-            if orig_resolved and dest_resolved:
-                stops_list = []
-                for s_tok in raw_stops:
-                    s_res = resolve_location_token(str(s_tok).strip(), dl)
-                    stops_list.append(s_res[1] if s_res else str(s_tok).strip())
-                return {
-                    "origin": orig_resolved,
-                    "destination": dest_resolved,
-                    "stops": stops_list
-                }
+    if orig_res and dest_res:
+        stops_list = []
+        if via_str:
+            v_res = resolve_location_token(via_str, dl)
+            stops_list.append(v_res[1] if v_res else via_str.strip())
+        return {
+            "origin": orig_res,
+            "destination": dest_res,
+            "stops": stops_list
+        }
     return None
 
 
@@ -516,8 +678,9 @@ def run_campus_agent(
     message: str,
     user_location: Optional[UserLocation] = None,
     last_entity: Optional[Dict[str, Any]] = None,
-    history: Optional[List[Dict[str, Any]]] = None
-) -> AgentChatResponse:
+    history: Optional[List[Dict[str, Any]]] = None,
+    stream: bool = False
+) -> Any:
     """
     Autonomous AI Campus Agent for LPUNavix.
     Online: Dynamically generates conversational & grounded answers via Gemini.
@@ -530,10 +693,15 @@ def run_campus_agent(
     msg_lower = msg.lower()
 
     if not msg:
-        return AgentChatResponse(
-            reply="Hey there! Welcome to LPUNavix. What campus building, faculty cabin, hostel, or service can I help you find today? 🏢📍",
-            suggestions=["Where is Block 34?", "Where is the Central Library?"]
-        )
+        empty_reply = "Hey there! Welcome to LPUNavix. What campus building, faculty cabin, hostel, or service can I help you find today? 🏢📍"
+        empty_qs = ["Where is Block 34?", "Where is the Central Library?"]
+        if not stream:
+            return AgentChatResponse(reply=empty_reply, suggestions=empty_qs)
+        def _empty_stream():
+            yield f"data: {json.dumps({'type': 'init', 'location_card': None, 'actions': [], 'last_entity': None})}\n\n"
+            yield f"data: {json.dumps({'type': 'chunk', 'text': empty_reply})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'reply': empty_reply, 'suggestions': empty_qs})}\n\n"
+        return _empty_stream()
 
     is_explicit_nav = is_explicit_nav_request(msg)
     is_loc_seeking = is_location_seeking_query(msg)
@@ -549,6 +717,64 @@ def run_campus_agent(
     context_records: List[Dict[str, Any]] = []
     match_quality: str = "none"
     default_questions: List[str] = ["Where is the Central Library?", "Where is Block 34?"]
+
+    def emit_response(
+        reply_records: List[Dict[str, Any]],
+        q_quality: str,
+        q_defaults: List[str],
+        forced_card: Optional[Union[LocationCard, List[LocationCard]]],
+        acts: List[MapAction],
+        entity: Optional[Dict[str, Any]],
+        override_suggestions: Optional[List[str]] = None,
+    ):
+        if not stream:
+            reply, questions, selected_card_ids = generate_dynamic_reply(msg, reply_records, q_quality, history, q_defaults)
+            final_suggestions = override_suggestions if override_suggestions is not None else questions
+
+            if forced_card is not None:
+                valid_cards = [forced_card] if isinstance(forced_card, LocationCard) else (forced_card if len(forced_card) <= 3 else [])
+            else:
+                valid_cards = select_location_cards(selected_card_ids, reply_records, dl, user_location, reply_text=reply)
+
+            primary_card = valid_cards[0] if len(valid_cards) == 1 else None
+            return AgentChatResponse(
+                reply=reply,
+                location_card=primary_card,
+                location_cards=valid_cards if valid_cards else None,
+                actions=acts,
+                suggestions=final_suggestions,
+                last_entity=entity
+            )
+        else:
+            def stream_gen():
+                init_cards: List[LocationCard] = []
+                if forced_card is not None:
+                    init_cards = [forced_card] if isinstance(forced_card, LocationCard) else (forced_card if len(forced_card) <= 3 else [])
+
+                init_payload = {
+                    "type": "init",
+                    "location_card": init_cards[0].model_dump() if len(init_cards) == 1 else None,
+                    "location_cards": [c.model_dump() for c in init_cards],
+                    "actions": [a.model_dump() for a in acts],
+                    "last_entity": entity
+                }
+                yield f"data: {json.dumps(init_payload)}\n\n"
+                for item in generate_dynamic_reply_stream(msg, reply_records, q_quality, history, q_defaults):
+                    if item.get("type") == "done":
+                        if override_suggestions is not None:
+                            item["suggestions"] = override_suggestions
+                        selected_ids = item.get("selected_card_ids", [])
+                        if forced_card is not None:
+                            resolved_cards = init_cards
+                        else:
+                            resolved_cards = select_location_cards(selected_ids, reply_records, dl, user_location, reply_text=item.get("reply", ""))
+
+                        primary = resolved_cards[0] if len(resolved_cards) == 1 else None
+                        item["location_cards"] = [c.model_dump() for c in resolved_cards]
+                        item["location_card"] = primary.model_dump() if primary else None
+                    yield f"data: {json.dumps(item)}\n\n"
+            return stream_gen()
+
 
     # -----------------------------------------------------------------------
     # 1. Multi-Point Navigation Route Intent
@@ -588,14 +814,7 @@ def run_campus_agent(
         default_questions = [f"How far is {dest_label}?", "Show landmarks along the route"]
         new_entity = {"name": dest_label, "coordinates": dest_coords}
 
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=loc_card,
-            actions=actions,
-            suggestions=questions,
-            last_entity=new_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
     # 2. Pure Conversational / Fillers / Acknowledgments
@@ -603,14 +822,7 @@ def run_campus_agent(
     # If the user says hello, thanks, bye, ok, hmm without mentioning a location,
     # let Gemini converse dynamically without forcing any campus location card.
     if is_greeting(msg) or is_filler_or_ack(msg):
-        reply, questions = generate_dynamic_reply(msg, [], "none", history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=None,
-            actions=[],
-            suggestions=questions,
-            last_entity=last_entity
-        )
+        return emit_response([], "none", default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 3. Lost Property / Lost and Found Services
@@ -653,14 +865,7 @@ def run_campus_agent(
             default_questions = ["How do I get to Block 28?", "What are the office timings?"]
             new_entity = {"name": name, "coordinates": coords, "category": "offices"}
 
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
     # 4. Physically Lost Assistance (Campus Navigation / Orientation)
@@ -682,14 +887,7 @@ def run_campus_agent(
             )
         }]
         default_questions = ["Where is UniMall?", "Where is the Central Library?"]
-        reply, questions = generate_dynamic_reply(msg, context_records, "none", history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=None,
-            actions=[],
-            suggestions=questions,
-            last_entity=last_entity
-        )
+        return emit_response(context_records, "none", default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 5. Stationery & Supplies Purchase
@@ -722,14 +920,50 @@ def run_campus_agent(
         default_questions = ["Where is Block 26 located?", "Where is UniMall located?"]
         new_entity = {"name": "Stationery Tuck Shop (Block 26)", "coordinates": coords, "category": "offices"}
 
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=loc_card,
-            actions=actions,
-            suggestions=questions,
-            last_entity=new_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
+
+    # -----------------------------------------------------------------------
+    # 5b. Campus Entity Counting Tool (Accurate Grounded Counts from data.js)
+    # -----------------------------------------------------------------------
+    is_count_intent = bool(re.search(
+        r"\b(?:how\s+many|count(?:\s+of)?|number\s+of|total\s+(?:number|count)?)\b",
+        msg_lower
+    ))
+    if is_count_intent:
+        count_res = dl.count_campus_entities(msg)
+        if count_res and count_res.get("count", 0) > 0:
+            c_count = count_res["count"]
+            c_entity = count_res["entity"]
+            c_entities = count_res.get("entities", [])
+            c_items = count_res.get("items", [])
+            c_summary = count_res.get("summary", "")
+
+            # Strict Card-Rendering Rule:
+            # - If total count <= 3, render individual cards for every matching entity (up to 3).
+            # - If total count > 3, do not render any cards (empty list).
+            # - Never combine multiple locations into one generic card.
+            count_cards = build_individual_location_cards(c_entities, user_location, default_category=c_entity) if c_count <= 3 else []
+
+            context_records = [
+                {
+                    "tool_call": "count_campus_entities",
+                    "entity_type": c_entity,
+                    "total_count": c_count,
+                    "matching_items": c_items,
+                    "summary": c_summary,
+                    "is_count_query": True,
+                    "guidance": (
+                        f"The user is asking: '{msg}'. "
+                        f"Official campus records show exactly {c_count} {c_entity}. "
+                        f"Summary: {c_summary}. "
+                        f"State the exact count clearly and list or describe the entities conversationally. "
+                        f"Do not guess, round, fabricate numbers, or add unverified campus facilities."
+                    )
+                }
+            ]
+            match_quality = "confident"
+            default_questions = [f"Where is {item}?" for item in c_items[:2]] if c_items else ["Where is Block 34?", "Where is UniMall?"]
+            return emit_response(context_records, match_quality, default_questions, count_cards, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 6. List of All HODs
@@ -752,14 +986,7 @@ def run_campus_agent(
         ]
         match_quality = "confident"
         default_questions = ["Where is Block 34?", "Who is the Dean of CSE?"]
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=None,
-            actions=[],
-            suggestions=questions,
-            last_entity=last_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 6b. Multiple Matching Locations & Location-Aware Proximity Handling
@@ -814,14 +1041,7 @@ def run_campus_agent(
                     ]
                     default_questions = [f"Directions to {nearest_item['name']}", f"About {scored_cands[1][0]['name']}"]
                     new_entity = {"name": nearest_item["name"], "coordinates": nearest_coords}
-                    reply, questions = generate_dynamic_reply(msg, context_records, "confident", history, default_questions)
-                    return AgentChatResponse(
-                        reply=reply,
-                        location_card=loc_card,
-                        actions=actions,
-                        suggestions=questions,
-                        last_entity=new_entity
-                    )
+                    return emit_response(context_records, "confident", default_questions, loc_card, actions, new_entity)
                 else:
                     # User asked for nearest, but user_location is not available
                     context_records = [
@@ -841,14 +1061,7 @@ def run_campus_agent(
                         }
                     ]
                     default_questions = [c["name"] for c in cands[:2]]
-                    reply, questions = generate_dynamic_reply(msg, context_records, "confident", history, default_questions)
-                    return AgentChatResponse(
-                        reply=reply,
-                        location_card=None,
-                        actions=[],
-                        suggestions=questions,
-                        last_entity=last_entity
-                    )
+                    return emit_response(context_records, "confident", default_questions, None, [], last_entity)
             else:
                 # User asked a generic or count query WITHOUT proximity keywords (e.g. "Where is the auditorium?" or "How many auditoriums are there?")
                 # Must NOT automatically use location or pick one arbitrarily!
@@ -874,14 +1087,9 @@ def run_campus_agent(
                     }
                 ]
                 default_questions = [f"Where is {c['name']}?" for c in cands[:2]]
-                reply, questions = generate_dynamic_reply(msg, context_records, "confident", history, default_questions)
-                return AgentChatResponse(
-                    reply=reply,
-                    location_card=None,
-                    actions=[],
-                    suggestions=[c["name"] for c in cands[:3]],
-                    last_entity=last_entity
-                )
+                # For count-based questions or multi-location queries: render individual cards if <= 3, 0 if > 3
+                indiv_cards = build_individual_location_cards(cands, user_location, default_category=facility_kind)
+                return emit_response(context_records, "confident", default_questions, indiv_cards, [], last_entity, override_suggestions=[c["name"] for c in cands[:3]])
         elif len(cands) == 1 and is_proximity:
             # Single candidate with proximity request (e.g., medical facility)
             item = cands[0]
@@ -914,14 +1122,7 @@ def run_campus_agent(
                     }
                 ]
                 default_questions = [f"Directions to {item['name']}", "What are the clinic timings?"]
-                reply, questions = generate_dynamic_reply(msg, context_records, "confident", history, default_questions)
-                return AgentChatResponse(
-                    reply=reply,
-                    location_card=loc_card,
-                    actions=actions,
-                    suggestions=questions,
-                    last_entity={"name": item["name"], "coordinates": item_coords}
-                )
+                return emit_response(context_records, "confident", default_questions, loc_card, actions, {"name": item["name"], "coordinates": item_coords})
             else:
                 context_records = [
                     {
@@ -937,20 +1138,14 @@ def run_campus_agent(
                     }
                 ]
                 default_questions = [f"Where is {item['name']}?", "What services are provided?"]
-                reply, questions = generate_dynamic_reply(msg, context_records, "confident", history, default_questions)
-                return AgentChatResponse(
-                    reply=reply,
-                    location_card=LocationCard(
-                        title=item["name"],
-                        subtitle="Campus Healthcare Facility",
-                        location=item.get("floor") or "Block 28 (Room 209), LPU Campus",
-                        hours=item.get("hours", "Open on Campus Schedule"),
-                        category="healthcare"
-                    ),
-                    actions=[],
-                    suggestions=questions,
-                    last_entity={"name": item["name"], "coordinates": item_coords}
+                loc_card = LocationCard(
+                    title=item["name"],
+                    subtitle="Campus Healthcare Facility",
+                    location=item.get("floor") or "Block 28 (Room 209), LPU Campus",
+                    hours=item.get("hours", "Open on Campus Schedule"),
+                    category="healthcare"
                 )
+                return emit_response(context_records, "confident", default_questions, loc_card, [], {"name": item["name"], "coordinates": item_coords})
 
     # -----------------------------------------------------------------------
     # 7. Concept Intent (Healthcare, Food, ATMs, Study, Computing)
@@ -984,14 +1179,7 @@ def run_campus_agent(
             default_questions = ["How do I reach the Uni Health Center?", "What are the medical center timings?"]
             new_entity = {"name": "Uni Health Center", "coordinates": health_coords, "category": "healthcare"}
 
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
         elif c_id == "concept_food":
             unimall_coords = [31.255736, 75.705318]
@@ -1018,17 +1206,42 @@ def run_campus_agent(
             default_questions = ["Where is UniMall located?", "What food options are in UniMall?"]
             new_entity = {"name": "UniMall", "coordinates": unimall_coords, "category": "food"}
 
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
+
+        elif c_id == "concept_career":
+            dsr_ent = dl.get_verified_entity("division-of-student-relationship")
+            tpc_ent = dl.get_verified_entity("office-tpc-32")
+            context_records = [
+                {
+                    "id": "division-of-student-relationship",
+                    "name": dsr_ent.get("name") if dsr_ent else "Division of Student Relationship (DSR / DSW)",
+                    "category": "offices",
+                    "type": "Student Welfare & Career Support Office",
+                    "location": dsr_ent.get("floor") if dsr_ent else "Administrative Office",
+                    "hours": dsr_ent.get("hours") if dsr_ent else "9:00 AM - 5:30 PM",
+                    "facilities": "Student grievance redressal, career counseling, academic problem resolution, and student support.",
+                    "desc": dsr_ent.get("desc") if dsr_ent else "Division of Student Relationship (DSR) / Division of Student Welfare (DSW). Students can reach out here for academic guidance, student welfare, counseling, and assistance.",
+                    "coordinates": [dsr_ent.get("lat"), dsr_ent.get("lng")] if dsr_ent and dsr_ent.get("lat") else [31.255099, 75.706053]
+                },
+                {
+                    "id": "office-tpc-32",
+                    "name": tpc_ent.get("name") if tpc_ent else "Training & Placement Cell - TPC (Block 32)",
+                    "category": "offices",
+                    "type": "Placement Cell",
+                    "location": tpc_ent.get("floor") if tpc_ent else "2nd, 3rd & 4th Floor, Block 32",
+                    "hours": tpc_ent.get("hours") if tpc_ent else "8:00 AM - 5:30 PM",
+                    "facilities": "Campus recruitment drives, company interviews, placement screening, resume support, and corporate relations.",
+                    "desc": tpc_ent.get("desc") if tpc_ent else "Training & Placement Cell (TPC) located across the 2nd, 3rd, and 4th floors of Block 32 (CSE). Manages campus placements, corporate recruitment drives, interview prep, and student placements.",
+                    "coordinates": [tpc_ent.get("lat"), tpc_ent.get("lng")] if tpc_ent and tpc_ent.get("lat") else [31.252169, 75.704762]
+                }
+            ]
+            match_quality = "confident"
+            default_questions = ["Where is Block 32 TPC located?", "Where is the Division of Student Relationship (DSR)?"]
+            new_entity = {"name": "Training & Placement Cell - TPC (Block 32)", "coordinates": [31.252169, 75.704762], "category": "offices"}
+            return emit_response(context_records, match_quality, default_questions, None, actions, new_entity)
 
         elif c_id == "concept_study":
-            lib_coords = [31.2541, 75.7032]
+            lib_coords = [31.251858851005732, 75.70373201751212]
             actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=lib_coords, label="Central Library", auto_execute=False))
             actions.append(MapAction(
                 action_type="SET_DIRECTIONS",
@@ -1037,29 +1250,31 @@ def run_campus_agent(
                 label="Central Library",
                 auto_execute=False
             ))
-            loc_card = LocationCard(
-                title="Central Library",
-                subtitle="Campus Library & Study Area",
-                location="Central Pathway, LPU Campus",
-                hours="Open on Campus Schedule",
-                category="study"
-            )
-            context_records = [{
-                "name": "Central Library",
-                "desc": "Central multi-story university library housing print books, digital reference archives, e-library terminals, and study areas. Located along the central campus pathway."
-            }]
+            context_records = [
+                {
+                    "id": "central-library",
+                    "name": "Central Library",
+                    "category": "academics",
+                    "type": "Central Library",
+                    "location": "Ground to 5th Floor, Central Pathway (Block 37 from 6th floor onwards)",
+                    "hours": "8:00 AM - 10:00 PM",
+                    "facilities": "Quiet reading halls, peaceful study zones, book circulation, reference section, digital library & computer labs.",
+                    "desc": "Central multi-story university library housing print books, digital reference archives, e-library terminals, and quiet study areas. Located along the central campus pathway. "
+                },
+                {
+                    "id": "baldev-raj-mittal-park",
+                    "name": "Baldev Raj Mittal Park",
+                    "category": "others",
+                    "type": "Campus Park",
+                    "location": "Central Campus",
+                    "desc": "Peaceful open green park with benches, paved walking tracks, and quiet outdoor seating areas."
+                }
+            ]
             match_quality = "confident"
-            default_questions = ["Where is the Central Library located?", "What facilities are in the Central Library?"]
-            new_entity = {"name": "Central Library", "coordinates": lib_coords, "category": "study"}
+            default_questions = ["Where is the Central Library located?", "What are the Central Library hours?"]
+            new_entity = {"name": "Central Library", "coordinates": lib_coords, "category": "academics"}
 
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, None, actions, new_entity)
 
         elif c_id == "concept_cash":
             unimall_coords = [31.255736, 75.705318]
@@ -1076,14 +1291,7 @@ def run_campus_agent(
             default_questions = ["Where is UniMall located?", "How do I reach UniMall from here?"]
             new_entity = {"name": "UniMall ATMs", "coordinates": unimall_coords, "category": "finance"}
 
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
     # 8. Hostels & Residential Areas
@@ -1138,14 +1346,7 @@ def run_campus_agent(
             default_questions = ["Where is the Boys Hostel?", "Where is the Girls Hostel?"]
             new_entity = {"name": name, "coordinates": coords, "category": "hostels"}
 
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=loc_card,
-            actions=actions,
-            suggestions=questions,
-            last_entity=new_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
     # 9. Faculty & HOD Queries
@@ -1177,14 +1378,7 @@ def run_campus_agent(
                 }]
                 match_quality = "confident"
                 default_questions = [f"Where is Block {c_block} located?", "Which departments are in Block 34?"]
-                reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-                return AgentChatResponse(
-                    reply=reply,
-                    location_card=loc_card,
-                    actions=actions,
-                    suggestions=questions,
-                    last_entity=new_entity
-                )
+                return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
             else:
                 name = hod_data["name"]
                 dept = hod_data["department"]
@@ -1215,14 +1409,7 @@ def run_campus_agent(
                 context_records = [hod_data]
                 match_quality = "confident"
                 default_questions = [f"Where is Block {block} located?", f"What are {name}'s consultation hours?"]
-                reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-                return AgentChatResponse(
-                    reply=reply,
-                    location_card=loc_card,
-                    actions=actions,
-                    suggestions=questions,
-                    last_entity=new_entity
-                )
+                return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
         # Check Person by name or UID
         person = dl.get_person(msg)
@@ -1259,14 +1446,7 @@ def run_campus_agent(
             context_records = [person]
             match_quality = "confident"
             default_questions = [f"Where is Block {block} located?", f"What are {name}'s cabin hours?"]
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
     # 10. Numbered Block / Building Query
@@ -1303,27 +1483,13 @@ def run_campus_agent(
             match_quality = "confident"
             default_questions = [f"Which departments are inside {bname}?", "Where is the nearest tuck shop?"]
             new_entity = {"name": bname, "coordinates": coords}
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=loc_card,
-                actions=actions,
-                suggestions=questions,
-                last_entity=new_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
         else:
             # Block number queried but does not exist
             context_records = [{"name": f"Block {b_num_str}", "desc": f"Block {b_num_str} was not found in campus records. LPU academic blocks range from Block 1 to Block 38."}]
             match_quality = "none"
             default_questions = ["Where is Block 34?", "Where is Block 1?"]
-            reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-            return AgentChatResponse(
-                reply=reply,
-                location_card=None,
-                actions=[],
-                suggestions=questions,
-                last_entity=last_entity
-            )
+            return emit_response(context_records, match_quality, default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 11. CSE Blocks Overview & Count Queries
@@ -1349,13 +1515,16 @@ def run_campus_agent(
             label="Block 34 (CSE)",
             auto_execute=False
         ))
-        loc_card = LocationCard(
-            title="School of Computer Science & Engineering (CSE)",
-            subtitle=f"{count} Academic Blocks: {', '.join(formatted_blocks[:6])}...",
-            location="Block 34 (Main Hub), LPU Campus",
-            hours="8:00 AM - 5:30 PM",
-            category="academics"
-        )
+        # Count is 11 > 3: Never combine multiple locations into generic card; do not generate cards if > 3
+        loc_card = None
+        if count <= 3:
+            loc_card = LocationCard(
+                title="School of Computer Science & Engineering (CSE)",
+                subtitle=f"{count} Academic Blocks",
+                location="Block 34 (Main Hub), LPU Campus",
+                hours="8:00 AM - 5:30 PM",
+                category="academics"
+            )
         context_records = [
             {
                 "department": "School of Computer Science & Engineering (CSE)",
@@ -1377,33 +1546,19 @@ def run_campus_agent(
         match_quality = "confident"
         default_questions = ["Where is Block 34 located?", "Which CSE blocks are interconnected?"]
         new_entity = {"name": "School of Computer Science & Engineering (CSE)", "coordinates": b34_coords}
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=loc_card,
-            actions=actions,
-            suggestions=questions,
-            last_entity=new_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     is_corridor_query = bool(re.search(r"\b(connect(?:ed|ion|ions)?|corridor|bridge|walkway|skywalk|passage|pathway)\b", msg_lower))
     if is_corridor_query:
         context_records = dl.connections
         match_quality = "confident"
         default_questions = ["Which CSE blocks are connected?", "Where is Block 34?"]
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=None,
-            actions=[],
-            suggestions=questions,
-            last_entity=last_entity
-        )
+        return emit_response(context_records, match_quality, default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 12. Tier 2 Semantic Vector Search Fallback
     # -----------------------------------------------------------------------
-    matches = vs.search(msg, top_k=3, threshold=0.55)
+    matches = vs.search(msg, top_k=3, threshold=0.50)
     # Filter out connection documents unless the user specifically asked for corridors
     if not is_corridor_query:
         matches = [m for m in matches if m[0].get("source_collection") != "CAMPUS_BLOCK_CONNECTIONS"]
@@ -1411,48 +1566,45 @@ def run_campus_agent(
     if matches:
         top_doc, top_score = matches[0]
         name = top_doc.get("name", "Campus Location")
-        data = top_doc.get("data", {})
-        coords = (
-            data.get("coordinates")
-            or data.get("centerCoords")
-            or data.get("coords")
-            or top_doc.get("coordinates")
-            or top_doc.get("centerCoords")
-            or top_doc.get("coords")
-        )
-        if not coords and data.get("lat") and data.get("lng"):
-            coords = [data["lat"], data["lng"]]
+        doc_id = str(top_doc.get("id", "")).lower()
 
-        if coords:
-            actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=coords, label=name, auto_execute=False))
-            actions.append(MapAction(
-                action_type="SET_DIRECTIONS",
-                start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"} if user_location else None,
-                end={"lat": coords[0], "lng": coords[1], "label": name},
-                label=name,
-                auto_execute=False
-            ))
-        
-        loc_card = LocationCard(
-            title=name,
-            subtitle=top_doc.get("type") or "Campus Location",
-            location=data.get("floor") or data.get("location") or "LPU Campus",
-            hours=data.get("hours") or "Open during campus hours",
-            category=top_doc.get("category") or "locations"
-        )
-        new_entity = {"name": name, "coordinates": coords if coords else None}
+        # If matching generic/aggregate entry "auditorium" / "Auditoriums", resolve individual members
+        if doc_id == "auditorium" or name.lower() in ["auditoriums", "auditorium"]:
+            auds = [
+                loc for loc in dl.locations
+                if loc.get("id") in ["sh-baldevraj-mittal-auditorium", "shanti-devi-mittal-auditorium", "unipolis"]
+            ]
+            default_questions = ["Where is Shanti Devi Mittal Auditorium?", "Where is Unipolis?"]
+            return emit_response(auds, "confident", default_questions, None, [], last_entity, override_suggestions=[a["name"] for a in auds])
 
-        context_records = [top_doc]
+        # Prepare verified candidate records with explicit IDs for Gemini's intelligent card selection
+        context_records = []
+        for doc, score in matches:
+            d = doc.get("data", {})
+            coords = (
+                d.get("coordinates")
+                or d.get("centerCoords")
+                or d.get("coords")
+                or doc.get("coordinates")
+                or doc.get("centerCoords")
+                or ([d["lat"], d["lng"]] if d.get("lat") and d.get("lng") else None)
+            )
+            rec = {
+                "id": doc.get("id") or doc.get("source_id") or doc.get("doc_id"),
+                "name": doc.get("name"),
+                "type": doc.get("type"),
+                "category": doc.get("category"),
+                "location": d.get("floor") or d.get("location") or "LPU Campus",
+                "hours": d.get("hours") or "Open during campus hours",
+                "desc": d.get("desc") or doc.get("text", "")[:200],
+                "coordinates": coords
+            }
+            context_records.append(rec)
+
         match_quality = "confident" if top_score >= 0.65 else "weak"
         default_questions = [f"Where is {name} located?", "How do I reach here?"]
-        reply, questions = generate_dynamic_reply(msg, context_records, match_quality, history, default_questions)
-        return AgentChatResponse(
-            reply=reply,
-            location_card=loc_card,
-            actions=actions,
-            suggestions=questions,
-            last_entity=new_entity
-        )
+        # Intelligent Card Selection: Do not pre-force a card! Let Gemini decide whether to show a card.
+        return emit_response(context_records, match_quality, default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
     # 13. Open Conversational / General / Out-of-Domain Fallback
@@ -1460,14 +1612,7 @@ def run_campus_agent(
     # Pass directly to Gemini with zero records; Gemini will respond naturally
     # as LPUNavix and clarify or decline off-topic requests.
     default_questions = ["Where is the Central Library?", "Where is Block 34?"]
-    reply, questions = generate_dynamic_reply(msg, [], "none", history, default_questions)
-    return AgentChatResponse(
-        reply=reply,
-        location_card=None,
-        actions=[],
-        suggestions=questions,
-        last_entity=last_entity
-    )
+    return emit_response([], "none", default_questions, None, [], last_entity)
 
 
 @router.post("/api/agent/chat", response_model=AgentChatResponse)
@@ -1495,3 +1640,39 @@ def chat_endpoint(req: AgentChatRequest):
             suggestions=["Where is the Central Library?", "Where is Block 34?"],
             last_entity=req.last_entity
         )
+
+
+
+@router.post("/api/agent/chat/stream")
+def chat_stream_endpoint(req: AgentChatRequest):
+    """
+    Streaming SSE API endpoint for the Autonomous LPUNavix Campus Guide.
+    Streams text progressively via Gemini's generate_content_stream() with 4s fail-fast fallback.
+    """
+    if not req.message or not req.message.strip():
+        raise HTTPException(status_code=400, detail="Query message cannot be empty.")
+    try:
+        event_gen = run_campus_agent(
+            message=req.message,
+            user_location=req.user_location,
+            last_entity=req.last_entity,
+            history=req.history,
+            stream=True
+        )
+        return StreamingResponse(
+            event_gen,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            }
+        )
+    except Exception as e:
+        logger.error(f"[chat_stream_endpoint] Unhandled error: {e}", exc_info=True)
+        def err_stream():
+            offline_fallback = gemini_client._format_grounded_fallback(req.message, [], "none")
+            yield f"data: {json.dumps({'type': 'init', 'location_card': None, 'actions': [], 'last_entity': req.last_entity})}\n\n"
+            yield f"data: {json.dumps({'type': 'chunk', 'text': offline_fallback})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'reply': offline_fallback, 'suggestions': ['Where is the Central Library?', 'Where is Block 34?']})}\n\n"
+        return StreamingResponse(err_stream(), media_type="text/event-stream")

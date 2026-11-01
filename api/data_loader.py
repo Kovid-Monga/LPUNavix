@@ -684,8 +684,9 @@ class CampusDataLoader:
 
         # 1. Blocks map by ID, clean number, and name
 
+        self.locations_by_id: Dict[str, Dict[str, Any]] = {loc.get("id", "").lower(): loc for loc in self.locations if loc.get("id")}
+        self.offices_by_id: Dict[str, Dict[str, Any]] = {off.get("id", "").lower(): off for off in self.offices if off.get("id")}
         self.blocks_by_number: Dict[str, Dict[str, Any]] = {}
-
         self.blocks_by_id: Dict[str, Dict[str, Any]] = {}
 
         for loc in self.locations:
@@ -767,134 +768,248 @@ class CampusDataLoader:
 
 
     def count_campus_entities(self, entity_type: str, filter_key: Optional[str] = None, filter_val: Optional[str] = None) -> Dict[str, Any]:
-
         """
-
         Calculates exact counts directly from data.js arrays.
-
         Zero LLM inference, zero hallucination.
-
+        Returns a dictionary with:
+        - entity: canonical entity label
+        - count: total matching count
+        - items: list of item names/labels
+        - entities: list of full entity/location dictionaries from data.js
+        - summary: factual summary grounded in data.js
         """
-
         clean_type = entity_type.strip().lower()
 
-        if clean_type in ["block", "blocks", "academic block", "academic blocks"]:
-
-            # Count numbered block records only. Category=academics also contains
-
-            # non-block places (for example the library), so it is not a safe proxy.
-
-            blocks_by_id = {}
-
-            for loc in self.locations:
-
-                loc_id = str(loc.get("id", ""))
-
-                name = str(loc.get("name", ""))
-
-                if re.match(r"^block[-_]\d+(?:[-_]|$)", loc_id, re.I) or re.match(r"^block\s+\d+\b", name, re.I):
-
-                    blocks_by_id[loc.get("id") or name] = loc
-
-            blocks = list(blocks_by_id.values())
-
-            if filter_key and filter_val:
-
-                f_val_clean = str(filter_val).strip().lower()
-
-                blocks = [
-
-                    b for b in blocks
-
-                    if f_val_clean in str(b.get(filter_key, "")).lower() or
-
-                       f_val_clean in str(b.get("groupName", "")).lower() or
-
-                       f_val_clean in str(b.get("groupId", "")).lower() or
-
-                       f_val_clean in str(b.get("type", "")).lower() or
-
-                       any(f_val_clean in str(t).lower() for t in b.get("tags", []))
-
-                ]
-
+        # 1. CSE Blocks (Department-specific blocks)
+        if (
+            re.search(r"\b(?:cse|computer\s+science)\b", clean_type) and
+            re.search(r"\b(?:blocks?|buildings?|dept|department)\b", clean_type)
+        ) or clean_type in ["cse block", "cse blocks", "cse"]:
+            cse_group = next((g for g in self.groups if g.get("id") == "cse-dept"), None)
+            raw_blocks = cse_group.get("blocks", []) if cse_group else []
+            entities = []
+            for bid in raw_blocks:
+                loc = self.blocks_by_id.get(bid) or next((l for l in self.locations if l.get("id") == bid), None)
+                if loc:
+                    entities.append(loc)
+                else:
+                    bnum = bid.replace("block-", "")
+                    entities.append({"id": bid, "name": f"Block {bnum}", "category": "academics", "type": "Academic Block"})
+            items = [b.get("name") or b.get("id") for b in entities]
             return {
-
-                "entity": "block",
-
-                "count": len(blocks),
-
-                "items": [b.get("name") or b.get("id") for b in blocks],
-
-                "summary": f"The campus data contains {len(blocks)} numbered block record{'s' if len(blocks) != 1 else ''}."
-
+                "entity": "cse blocks",
+                "count": len(entities),
+                "items": items,
+                "entities": entities,
+                "summary": f"The School of Computer Science & Engineering (CSE) at LPU encompasses {len(entities)} academic blocks: {', '.join(items)}. Block 34 serves as the main academic hub."
             }
 
-        elif clean_type in ["hostel", "hostels", "residence", "residential"]:
+        # 2. Auditoriums / Event Venues
+        elif re.search(r"\b(audit[a-z]*|audi|audis|event\s+venues?|event\s+halls?)\b", clean_type):
+            auds = [
+                loc for loc in self.locations
+                if loc.get("id") in ["sh-baldevraj-mittal-auditorium", "shanti-devi-mittal-auditorium", "unipolis"]
+                or "auditorium" in str(loc.get("type", "")).lower()
+                or "auditorium" in str(loc.get("category", "")).lower()
+            ]
+            items = [a.get("name") for a in auds]
+            return {
+                "entity": "auditoriums",
+                "count": len(auds),
+                "items": items,
+                "entities": auds,
+                "summary": f"LPU has {len(auds)} major auditoriums and event venues: {', '.join(items)}. Located in the Auditorium Complex and Central Campus "
+            }
 
+        # 3. Heads of Department (HODs)
+        elif re.search(r"\b(hods?|heads?\s+of\s+departments?|head\s+of\s+dept|department\s+heads?)\b", clean_type) or clean_type in ["hod", "hods"]:
+            all_hods = self.get_all_hods()
+            items = [f"{h.get('name')} ({h.get('department')}, Block {h.get('block')})" for h in all_hods]
+            return {
+                "entity": "hods",
+                "count": len(all_hods),
+                "items": items,
+                "entities": all_hods,
+                "summary": f"There are {len(all_hods)} Heads of Department (HODs) officially recorded across academic disciplines at LPU."
+            }
+
+        # 4. Stationery / Tuck Shops
+        elif re.search(r"\b(tuck\s*shops?|stationer(?:y|ies)|stationery\s*shops?)\b", clean_type):
+            shops = self.find_stationery()
+            items = [s.get("name") for s in shops]
+            return {
+                "entity": "stationery tuck shops",
+                "count": len(shops),
+                "items": items,
+                "entities": shops,
+                "summary": f"There are {len(shops)} stationery tuck shops on campus: four located in the basements of Blocks 26, 27, 28, and 36, plus UniMall."
+            }
+
+        # 5. Libraries
+        elif re.search(r"\b(librar(?:y|ies))\b", clean_type):
+            libs = [
+                loc for loc in self.locations
+                if loc.get("groupId") == "library" or "library" in str(loc.get("category", "")).lower() or "library" in str(loc.get("name", "")).lower()
+            ]
+            items = [l.get("name") for l in libs]
+            return {
+                "entity": "libraries",
+                "count": len(libs),
+                "items": items,
+                "entities": libs,
+                "summary": f"LPU features {len(libs)} primary library facility: {', '.join(items)}, located on the central pathway (spanning floors up to Block 37)."
+            }
+
+        # 6. Gates / Entry Points
+        elif re.search(r"\b(gates?|entry\s+gates?|main\s+gates?)\b", clean_type):
+            gates = [
+                loc for loc in self.locations
+                if "gate" in str(loc.get("name", "")).lower() or "gate" in str(loc.get("id", "")).lower()
+            ]
+            items = [g.get("name") for g in gates]
+            return {
+                "entity": "gates",
+                "count": len(gates),
+                "items": items,
+                "entities": gates,
+                "summary": f"There are {len(gates)} designated gates and parking entry points on campus: {', '.join(items)}."
+            }
+
+        # 7. Hostels / Residential
+        elif re.search(r"\b(hostels?|residences?|residential|bh|gh|studios?)\b", clean_type) or clean_type in ["hostel", "hostels", "residence", "residential"]:
             hostels = self.hostels
-
             if filter_key and filter_val:
-
                 f_val_clean = str(filter_val).strip().lower()
-
                 hostels = [
-
                     h for h in hostels
-
                     if f_val_clean in str(h.get(filter_key, "")).lower() or
-
                        any(f_val_clean in str(t).lower() for t in h.get("tags", []))
-
                 ]
+            elif "boy" in clean_type or "bh" in clean_type or "bs" in clean_type:
+                hostels = [h for h in hostels if "bh" in str(h.get("id", "")).lower() or "bs" in str(h.get("id", "")).lower()]
+            elif "girl" in clean_type or "gh" in clean_type or "gs" in clean_type:
+                hostels = [h for h in hostels if "gh" in str(h.get("id", "")).lower() or "gs" in str(h.get("id", "")).lower()]
 
+            items = [h.get("name") for h in hostels]
             return {
-
-                "entity": "hostel",
-
+                "entity": "hostels",
                 "count": len(hostels),
-
-                "summary": f"The campus data contains {len(hostels)} hostel or residential records."
-
+                "items": items,
+                "entities": hostels,
+                "summary": f"The campus data contains {len(hostels)} hostel or residential records (including Boys Hostels, Girls Hostels, and Studios)."
             }
 
-        elif clean_type in ["person", "persons", "faculty", "staff", "leadership", "hod", "hods"]:
-
-            persons = self.persons
-
-            if clean_type in ["hod", "hods"]:
-
-                persons = [p for p in persons if p.get("role") == "HOD"]
-
-            elif filter_key and filter_val:
-
+        # 8. All Numbered Academic Blocks
+        elif clean_type in ["block", "blocks", "academic block", "academic blocks"] or re.search(r"\b(blocks?|academic\s+blocks?)\b", clean_type):
+            blocks_by_id = {}
+            for loc in self.locations:
+                loc_id = str(loc.get("id", ""))
+                name = str(loc.get("name", ""))
+                if re.match(r"^block[-_]\d+(?:[-_]|$)", loc_id, re.I) or re.match(r"^block\s+\d+\b", name, re.I):
+                    blocks_by_id[loc.get("id") or name] = loc
+            blocks = list(blocks_by_id.values())
+            if filter_key and filter_val:
                 f_val_clean = str(filter_val).strip().lower()
-
-                persons = [
-
-                    p for p in persons
-
-                    if f_val_clean in str(p.get(filter_key, "")).lower()
-
+                blocks = [
+                    b for b in blocks
+                    if f_val_clean in str(b.get(filter_key, "")).lower() or
+                       f_val_clean in str(b.get("groupName", "")).lower() or
+                       f_val_clean in str(b.get("groupId", "")).lower() or
+                       f_val_clean in str(b.get("type", "")).lower() or
+                       any(f_val_clean in str(t).lower() for t in b.get("tags", []))
                 ]
-
-            label = "HODs" if clean_type in ["hod", "hods"] else "faculty/officials"
-
+            items = [b.get("name") or b.get("id") for b in blocks]
             return {
+                "entity": "blocks",
+                "count": len(blocks),
+                "items": items,
+                "entities": blocks,
+                "summary": f"The campus data contains {len(blocks)} numbered block records: {', '.join(items)}."
+            }
 
+        # 9. Faculty / Staff / Personnel
+        elif clean_type in ["person", "persons", "faculty", "staff", "leadership", "professors", "teachers"]:
+            persons = self.persons
+            if filter_key and filter_val:
+                f_val_clean = str(filter_val).strip().lower()
+                persons = [
+                    p for p in persons
+                    if f_val_clean in str(p.get(filter_key, "")).lower()
+                ]
+            items = [p.get("name") for p in persons]
+            return {
                 "entity": clean_type,
-
                 "count": len(persons),
-
-                "summary": f"There are {len(persons)} {label} officially recorded in the campus dataset."
-
+                "items": items,
+                "entities": persons,
+                "summary": f"There are {len(persons)} faculty/staff officials officially recorded in the campus dataset."
             }
 
         else:
+            return {
+                "entity": clean_type,
+                "count": 0,
+                "items": [],
+                "entities": [],
+                "summary": f"Entity type '{entity_type}' is not recognized in campus counts."
+            }
 
-            return {"entity": clean_type, "count": 0, "summary": f"Entity type '{entity_type}' is not recognized in campus counts."}
 
+    def get_verified_entity(self, entity_id: str) -> Optional[Dict[str, Any]]:
+        """Finds any verified campus entity across locations, offices, blocks, groups, hostels, or persons."""
+        if not entity_id:
+            return None
+        eid = str(entity_id).strip().lower()
 
+        # Common campus abbreviations and alias mappings
+        alias_map = {
+            "dsr": "division-of-student-relationship",
+            "dsw": "division-of-student-relationship",
+            "division of student relationship": "division-of-student-relationship",
+            "division of student welfare": "division-of-student-relationship",
+            "division of career services": "division-of-student-relationship",
+            "career services": "division-of-student-relationship",
+            "tpc": "office-tpc-32",
+            "tcp": "office-tpc-32",
+            "placement cell": "office-tpc-32",
+            "training and placement cell": "office-tpc-32",
+            "training & placement cell": "office-tpc-32",
+            "department of training and placement": "office-tpc-32",
+            "central library": "central-library",
+            "library": "central-library",
+            "unimall": "unimall",
+            "unipolis": "unipolis",
+            "health center": "uni-health-center",
+            "health centre": "uni-health-center",
+            "hospital": "uni-health-center",
+            "clinic": "uni-health-center"
+        }
+        if eid in alias_map:
+            eid = alias_map[eid]
+
+        if hasattr(self, "locations_by_id") and eid in self.locations_by_id:
+            return self.locations_by_id[eid]
+        if hasattr(self, "offices_by_id") and eid in self.offices_by_id:
+            return self.offices_by_id[eid]
+        for off in self.offices:
+            if str(off.get("id", "")).lower() == eid or str(off.get("name", "")).lower() == eid:
+                return off
+        for loc in self.locations:
+            if str(loc.get("id", "")).lower() == eid or str(loc.get("name", "")).lower() == eid:
+                return loc
+        b = self.blocks_by_id.get(eid) or self.blocks_by_number.get(eid.replace("block-", ""))
+        if b:
+            return b
+        for g in self.groups:
+            if str(g.get("id", "")).lower() == eid or str(g.get("name", "")).lower() == eid:
+                return g
+        for h in self.hostels:
+            if str(h.get("id", "")).lower() == eid or str(h.get("name", "")).lower() == eid:
+                return h
+        for p in self.persons:
+            if str(p.get("id", "")).lower() == eid or str(p.get("uid", "")).lower() == eid or str(p.get("name", "")).lower() == eid:
+                return p
+        return None
 
     def get_block(self, query: str) -> Optional[Dict[str, Any]]:
 
@@ -1825,8 +1940,9 @@ class CampusDataLoader:
         q = query.strip().lower()
 
         concepts = [
+            {"id": "concept_career", "name": "Career & Placement Services", "aliases": ["job", "jobs", "finding a job", "finding job", "findind job", "find a job", "find job", "get a job", "need a job", "having difficulty in finding a job", "difficulty in finding job", "trouble finding a job", "difficult in findind job", "career", "careers", "career services", "placement", "placements", "placement cell", "placement assistance", "tpc", "tcp", "dsr", "dsw", "internship", "internships", "recruitment", "interview prep", "interviews", "resume", "cv", "job search", "unemployed", "placement drive", "campus placement", "training and placement", "training & placement", "tpc block 32", "tcp block 32"]},
 
-            {"id": "concept_study", "name": "Study & Reading", "aliases": ["study", "reading", "read books", "quiet place", "exam prep", "self study", "place to study", "library", "books"]},
+            {"id": "concept_study", "name": "Study & Reading", "aliases": ["study", "reading", "read books", "quiet place", "quite place", "quiet", "quite", "peaceful place", "peaceful spot", "silent place", "calm place", "exam prep", "self study", "place to study", "where can i study", "somewhere quiet", "library", "books", "reading room", "study area", "study lounge"]},
 
             {"id": "concept_food", "name": "Food & Dining", "aliases": ["food", "lunch", "dinner", "eat", "cafe", "restaurant", "snack", "hungry", "food court", "paneer", "dosa", "doss", "pizza", "burger", "meal", "breakfast", "dining", "grab", "canteen", "chai", "coffee", "beverage", "tea"]},
 

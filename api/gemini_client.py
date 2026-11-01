@@ -1,8 +1,12 @@
+import concurrent.futures
+import logging
 import os
+import queue
 import re
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Generator, List, Optional
 
 try:
     from dotenv import load_dotenv
@@ -37,12 +41,16 @@ def _clean_coordinates_from_text(text: str) -> str:
 EMBEDDING_MODEL = "gemini-embedding-001"
 EMBEDDING_DIMENSION = 3072
 
-GENERATION_MODEL = os.getenv("GENERATION_MODEL", "gemini-3.5-flash-lite")
+logger = logging.getLogger("lpunavix.gemini")
+
+GENERATION_MODEL = os.getenv("GENERATION_MODEL", "gemini-3.6-flash")
 FALLBACK_GENERATION_MODELS = [
-    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 ]
+MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "4.0"))
+_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini_worker")
 
 _client: Optional[Any] = None
 
@@ -112,11 +120,27 @@ CORE GUIDELINES:
 - Conversational & Natural: Respond naturally and dynamically to user inputs.
 - Greetings & Pleasantries: When the user greets you ("hello", "hi", "good morning"), welcome them warmly and offer campus navigation help.
 - Goodbyes & Gratitude: Acknowledge politely and warmly.
-- User Lost on Campus: If the user says they are lost ("I am lost", "lost my way", "where am I"), reassure them warmly and ask which nearby building or landmark they see (UniMall, Central Library, Unipolis, or block numbers from 1 to 38), or suggest using the map location marker.
+- User Lost on Campus: If the user says they are lost ("I am lost", "lost my way", "where am I"), reassure them warmly and ask which nearby landmark they see (UniMall, Central Library, Unipolis, or academic blocks), or suggest using the map location marker.
 - Off-topic / Non-campus queries: Politely explain that you are their LPUNavix campus guide focused on helping them navigate Lovely Professional University, and invite their next campus question. Do not answer general coding or academic homework.
-- Strict Campus Grounding: Use ONLY facts directly present in the provided Context records for campus information. Do NOT hallucinate fake buildings, rooms, cabins, or HODs. If the answer is not in the context records, state clearly that campus records do not have that specific information.
+- Single Source of Truth & Zero Hallucination: The provided campus records (data.js) are your SOLE SOURCE OF TRUTH. You must NEVER invent, assume, or fabricate building names, block numbers, locations, facilities, or distances.
+  * Verified academic and administrative blocks at LPU are ONLY: Block 1, Blocks 25, 26, 27, 28, 29, 31, 32, 33, 34, 36, 37, and 38. There is NO Block 10, NO Block 14, NO Block 2, NO Block 3, etc.
+  * Central Library is located along the Central Pathway (Ground to 5th floor, with Block 37 located from 6th floor onwards). It is NOT in Block 10.
+  * Sh. Baldevraj Mittal Auditorium and Shanti Devi Mittal Auditorium are located in the Auditorium Complex / Central Campus. They are NOT in Block 14 (Block 14 does not exist in data.js).
+  * If a requested place or service is not in campus records, state honestly that official campus records do not have that specific information. Never fill missing information using assumptions or general knowledge.
 - Strictly NO Raw Coordinates: NEVER output numerical latitude/longitude numbers in your text. Map navigation is handled by UI buttons and location cards.
+- Campus Entity Counting & Inventory: When answering questions asking "how many" or counting campus entities (such as CSE blocks, auditoriums, HODs, hostels, tuck shops, libraries, gates), adhere strictly to the exact quantities in the Context records (e.g., 11 CSE blocks: Blocks 25-38, hub at Block 34; 3 auditoriums: Shanti Devi Mittal, Sh. Baldev Raj Mittal, Unipolis; 13 HODs; 16 hostels; 5 stationery shops). Never guess, round, or fabricate campus quantities.
 - Conciseness: Keep responses short, clear, and bite-sized (2 to 4 sentences or a compact info card).
+
+INTELLIGENT CARD SELECTION TOOL:
+You have a dedicated tool to decide whether and which visual information card(s) should be displayed in the UI:
+- LOCATION & ENTITY CARD RULE: Whenever your response provides location information, descriptions, directions, or recommendations for verified campus facilities, departments, offices, or services (e.g. TPC, DSR, Central Library, Unipolis, auditoriums, hostels, tuck shops, food spots), you MUST output their exact entity IDs in the CARDS tool directive so visual cards are displayed:
+  * For a single place: CARDS: [entity_id]
+  * For multiple places (up to 3, e.g. both TPC and DSR, or 3 auditoriums): CARDS: [id1, id2]
+- RELEVANCY RULE: Every ID in CARDS must correspond directly to an entity whose location or guidance you actively provided in your response text. Direct entity queries (e.g., asking where TPC, library, or a block is located), follow-up questions, and recommendations should all trigger cards when location details are present. Do NOT generate cards for entities that are merely mentioned incidentally in passing or without location context.
+- If no card is appropriate (e.g. pure greeting/chitchat, out-of-domain query, more than 3 entities counted, or none of the retrieved records match what the user is asking), output:
+  CARDS: none
+- NEVER output an irrelevant card (for example, NEVER select TPC if the user asks for a quiet place, library, food, or hostels).
+- ONLY select IDs from the verified context records provided.
 
 FOLLOW-UP QUESTIONS:
 At the very end of your response, provide exactly two short, relevant follow-up questions formatted on separate lines as:
@@ -144,6 +168,27 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
         return (
             "Hey there! 👋 Welcome to LPUNavix, your Lovely Professional University campus guide! 😊✨\n\n"
             "Need directions to a block, a faculty cabin, hostel, or a food spot? Just ask! 🏢📍"
+        )
+
+    # Career / Job / Placement queries
+    if any(w in q_lower for w in ["job", "jobs", "career", "placement", "internship", "tpc", "dsr"]):
+        return (
+            "For career guidance, job drives, resume assistance, and campus placements, I recommend reaching out to the following departments on campus:\n\n"
+            "• **Division of Student Relationship (DSR / DSW)**: Administrative Office — for student welfare, career guidance, and academic counseling.\n"
+            "• **Training & Placement Cell (TPC)**: Block 32 (Floors 2, 3 & 4) — for campus recruitment drives, company interviews, and job placements.\n\n"
+            "CARDS: [division-of-student-relationship, office-tpc-32]\n"
+            "Q1: Where is Block 32 TPC located?\n"
+            "Q2: How can I reach the Division of Student Relationship?"
+        )
+
+    # Quiet place / Library queries
+    if any(w in q_lower for w in ["quiet", "quite", "silent", "peaceful", "study", "library", "reading room"]):
+        return (
+            "If you are looking for a quiet place to study or relax, I highly recommend visiting the **Central Library**! 📚✨\n\n"
+            "It is located along the Central Pathway (Ground to 5th Floor, with Block 37 located from the 6th floor onwards). It offers peaceful reading halls, quiet study zones, book circulation, and reference sections.\n\n"
+            "CARDS: [central-library]\n"
+            "Q1: Where is the Central Library located?\n"
+            "Q2: What are the Central Library hours?"
         )
 
     # Physically lost guidance
@@ -238,6 +283,15 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
             "Want to see UniMall on the map? Tap below! 🗺️✨"
         )
 
+    if context_records and context_records[0].get("tool_call") == "count_campus_entities":
+        r = context_records[0]
+        summary = r.get("summary", "")
+        items = r.get("matching_items", [])
+        if len(items) <= 5 and items:
+            items_text = "\n" + "\n".join(f"• **{item}**" for item in items)
+            return f"{summary}\n{items_text}\n\nNeed directions or more details for any of these? Tap below! 🗺️✨"
+        return f"{summary}\n\nNeed directions or more details for any of these? Tap below! 🗺️✨"
+
     if match_quality == "none" or not context_records:
         return (
             "I couldn't find a campus record matching that query. 🤔\n\n"
@@ -289,24 +343,55 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
     return intro + card_text + followup
 
 
-def generate_reply(
+def count_campus_entities(entity_type: str) -> Dict[str, Any]:
+    """Campus counting tool that computes exact counts of entities from data.js.
+
+    Args:
+        entity_type: The campus entity type to count (e.g. 'cse blocks', 'auditoriums', 'hods', 'hostels', 'tuck shops', 'libraries', 'gates', 'blocks').
+
+    Returns:
+        A dictionary with entity name, exact count, list of matching item names, and a factual summary.
+    """
+    from api.data_loader import get_campus_data_loader
+    return get_campus_data_loader().count_campus_entities(entity_type)
+
+
+def _build_generate_config() -> Any:
+    """Builds GenerateContentConfig with thinking disabled (budget=0) and AFC disabled."""
+    cfg_kwargs: Dict[str, Any] = {"system_instruction": SYSTEM_INSTRUCTION}
+    if hasattr(types, "AutomaticFunctionCallingConfig"):
+        try:
+            cfg_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+        except Exception:
+            pass
+    if hasattr(types, "ThinkingConfig"):
+        try:
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        except Exception:
+            pass
+    if types is not None and hasattr(types, "GenerateContentConfig"):
+        return types.GenerateContentConfig(**cfg_kwargs)
+    return cfg_kwargs
+
+
+def _build_prompt(
     question: str,
     context_records: List[Dict[str, Any]],
     match_quality: str,
     history: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Call Gemini to produce the final chat reply with multi-model fallback and deterministic safety net."""
-    client = get_client()
-    if client is None:
-        return _format_grounded_fallback(question, context_records, match_quality)
-
+    """Formats conversation context into prompt for Gemini with verified IDs for card selection."""
     if not context_records:
         context_block = "(no relevant records were retrieved for this question)"
     else:
         lines = []
         for r in context_records:
-            fields = ", ".join(f"{k}: {v}" for k, v in r.items() if v)
-            lines.append(f"- {fields}")
+            eid = r.get("id") or r.get("source_id") or r.get("doc_id") or ""
+            fields_str = ", ".join(f"{k}: {v}" for k, v in r.items() if v and k not in ["coordinates", "centerCoords", "lat", "lng", "text_hash"])
+            if eid:
+                lines.append(f"- [ID: {eid}] {fields_str}")
+            else:
+                lines.append(f"- {fields_str}")
         context_block = "\n".join(lines)
 
     history_block = ""
@@ -323,36 +408,123 @@ def generate_reply(
         if conv_turns:
             history_block = "Recent conversation:\n" + "\n".join(conv_turns) + "\n\n"
 
-    prompt = (
+    return (
         f"{history_block}"
         f"Match quality for this retrieval: {match_quality}\n\n"
-        f"Context:\n{context_block}\n\n"
-        f"User question: {question}"
+        f"Verified Campus Records:\n{context_block}\n\n"
+        f"User question: {question}\n\n"
+        f"Instructions:\n"
+        f"1. Answer accurately using ONLY verified campus facts from the records above. Never invent buildings or block numbers (Block 10 does not exist).\n"
+        f"2. Use the Card Selection Tool to decide if a card should be displayed:\n"
+        f"   Output 'CARDS: [entity_id]' selecting the exact ID from the verified records above that matches your recommendation.\n"
+        f"   If none of the records match or no card is needed, output 'CARDS: none'. Never select an irrelevant card.\n"
+        f"3. Provide exactly two short follow-up questions at the very end:\n"
+        f"   Q1: [Question 1]?\n"
+        f"   Q2: [Question 2]?"
     )
 
+
+def generate_reply(
+    question: str,
+    context_records: List[Dict[str, Any]],
+    match_quality: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    timeout_sec: float = MODEL_TIMEOUT_SECONDS,
+) -> str:
+    """Call Gemini to produce the final chat reply with fast fail-fast timeout and multi-model fallback."""
+    client = get_client()
+    if client is None:
+        return _format_grounded_fallback(question, context_records, match_quality)
+
+    prompt = _build_prompt(question, context_records, match_quality, history)
     models_to_try = [GENERATION_MODEL] + [m for m in FALLBACK_GENERATION_MODELS if m != GENERATION_MODEL]
 
     for model_name in models_to_try:
         try:
-            cfg_kwargs: Dict[str, Any] = {"system_instruction": SYSTEM_INSTRUCTION}
-            if hasattr(types, "AutomaticFunctionCallingConfig"):
-                try:
-                    cfg_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
-                except Exception:
-                    pass
-            if hasattr(types, "ThinkingConfig"):
-                try:
-                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
-                except Exception:
-                    pass
-            response = client.models.generate_content(
+            cfg = _build_generate_config()
+            future = _EXECUTOR.submit(
+                client.models.generate_content,
                 model=model_name,
                 contents=prompt,
-                config=types.GenerateContentConfig(**cfg_kwargs),
+                config=cfg,
             )
+            response = future.result(timeout=timeout_sec)
             if response and response.text:
                 return _clean_coordinates_from_text(response.text.strip())
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[GeminiClient] Model '{model_name}' failed or timed out: {e}. Trying fallback...")
             continue
 
     return _format_grounded_fallback(question, context_records, match_quality)
+
+
+def generate_reply_stream(
+    question: str,
+    context_records: List[Dict[str, Any]],
+    match_quality: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    timeout_sec: float = MODEL_TIMEOUT_SECONDS,
+) -> Generator[str, None, None]:
+    """
+    Yields response text chunks progressively using generate_content_stream(),
+    with 4-second fail-fast timeout on first chunk and multi-model fallback.
+    """
+    client = get_client()
+    if client is None:
+        yield _format_grounded_fallback(question, context_records, match_quality)
+        return
+
+    prompt = _build_prompt(question, context_records, match_quality, history)
+    models_to_try = [GENERATION_MODEL] + [m for m in FALLBACK_GENERATION_MODELS if m != GENERATION_MODEL]
+
+    for model_name in models_to_try:
+        q: queue.Queue = queue.Queue()
+        stop_worker = threading.Event()
+
+        def stream_worker(m_name: str, p_text: str, cfg_obj: Any):
+            try:
+                stream = client.models.generate_content_stream(
+                    model=m_name,
+                    contents=p_text,
+                    config=cfg_obj
+                )
+                for chunk in stream:
+                    if stop_worker.is_set():
+                        break
+                    if chunk.text:
+                        q.put(("chunk", chunk.text))
+                q.put(("done", None))
+            except Exception as ex:
+                q.put(("error", ex))
+
+        cfg = _build_generate_config()
+        worker_thread = threading.Thread(
+            target=stream_worker,
+            args=(model_name, prompt, cfg),
+            daemon=True
+        )
+        worker_thread.start()
+
+        # Wait for first item with fail-fast timeout
+        try:
+            tag, val = q.get(timeout=timeout_sec)
+            if tag == "error":
+                raise val
+            if tag == "chunk":
+                yield val
+
+            while True:
+                tag, val = q.get(timeout=6.0)
+                if tag == "done":
+                    return
+                if tag == "error":
+                    raise val
+                if tag == "chunk":
+                    yield val
+        except Exception as e:
+            stop_worker.set()
+            logger.warning(f"[GeminiClient] Streaming model '{model_name}' failed or timed out: {e}. Trying fallback...")
+            continue
+
+    # All models failed, yield grounded fallback
+    yield _format_grounded_fallback(question, context_records, match_quality)

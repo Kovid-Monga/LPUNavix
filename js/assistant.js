@@ -199,14 +199,15 @@ class AssistantController {
     }
 
     try {
-      // Call Autonomous Agent endpoint with fallback
-      let res;
       const headers = {
         'Content-Type': 'application/json',
         'ngrok-skip-browser-warning': 'true',
       };
+
+      // 1. Try Progressive Streaming first for instantaneous response
+      let streamedSuccess = false;
       try {
-        res = await fetch('/api/agent/chat', {
+        const streamRes = await fetch('/api/agent/chat/stream', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -216,64 +217,177 @@ class AssistantController {
             user_location,
           }),
         });
-      } catch (netErr) {
-        console.warn('[AssistantController] Primary endpoint network error:', netErr);
+
+        if (streamRes.ok && streamRes.body) {
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let botMsgEl = null;
+          let textEl = null;
+          let accumulatedText = '';
+          let meta = { actions: [], suggestions: [], location_card: null, last_entity: null };
+          let initialized = false;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n\n');
+            buffer = lines.pop();
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const jsonStr = trimmed.slice(5).trim();
+              if (!jsonStr) continue;
+              try {
+                const event = JSON.parse(jsonStr);
+                if (event.type === 'init') {
+                  meta.actions = event.actions || [];
+                  meta.location_card = event.location_card || null;
+                  meta.location_cards = event.location_cards || [];
+                  meta.last_entity = event.last_entity || null;
+                  if (meta.last_entity) this.lastConfirmedEntity = meta.last_entity;
+
+                  if (!initialized) {
+                    typingEl.remove();
+                    botMsgEl = document.createElement('div');
+                    botMsgEl.className = 'assistant-msg assistant-msg--bot';
+                    textEl = document.createElement('div');
+                    textEl.className = 'assistant-msg-text';
+                    botMsgEl.appendChild(textEl);
+                    this.messagesEl.appendChild(botMsgEl);
+                    initialized = true;
+                  }
+                } else if (event.type === 'chunk') {
+                  if (!initialized) {
+                    typingEl.remove();
+                    botMsgEl = document.createElement('div');
+                    botMsgEl.className = 'assistant-msg assistant-msg--bot';
+                    textEl = document.createElement('div');
+                    textEl.className = 'assistant-msg-text';
+                    botMsgEl.appendChild(textEl);
+                    this.messagesEl.appendChild(botMsgEl);
+                    initialized = true;
+                  }
+                  accumulatedText += event.text;
+                  textEl.innerHTML = this._formatResponseHtml(accumulatedText);
+                  this._scrollToBottom();
+                } else if (event.type === 'done') {
+                  if (event.reply) {
+                    accumulatedText = event.reply;
+                    if (textEl) textEl.innerHTML = this._formatResponseHtml(accumulatedText);
+                  }
+                  if (event.suggestions) {
+                    meta.suggestions = event.suggestions;
+                  }
+                }
+              } catch (e) {
+                console.warn('[AssistantController] SSE chunk parse error:', e);
+              }
+            }
+          }
+
+          if (initialized && botMsgEl) {
+            // Render separate individual cards for every matching entity if <= 3, none if > 3
+            this._renderCardsIntoElement(botMsgEl, meta.location_cards, meta.location_card, meta.actions);
+
+            // Render suggested follow-up chips
+            if (Array.isArray(meta.suggestions) && meta.suggestions.length > 0) {
+              this._renderFollowupsIntoElement(botMsgEl, meta.suggestions);
+            }
+
+            // Save in session history
+            if (accumulatedText) {
+              this.sessionHistory.push({ role: 'assistant', content: accumulatedText });
+              if (this.sessionHistory.length > 10) {
+                this.sessionHistory = this.sessionHistory.slice(-10);
+              }
+              this._saveChatState();
+            }
+
+            this._scrollToBottom();
+            streamedSuccess = true;
+          }
+        }
+      } catch (streamErr) {
+        console.warn('[AssistantController] Streaming endpoint failed, falling back to standard endpoint:', streamErr);
       }
 
-      // If primary endpoint failed or returned non-200, retry via fallback
-      if (!res || !res.ok) {
+      // 2. Non-Streaming Fallback (if streaming is unsupported or failed)
+      if (!streamedSuccess) {
+        let res;
         try {
-          res = await fetch('/api/chat', {
+          res = await fetch('/api/agent/chat', {
             method: 'POST',
             headers,
             body: JSON.stringify({
               message,
               history: this.sessionHistory,
               last_entity: this.lastConfirmedEntity,
+              user_location,
             }),
           });
-        } catch (fallbackErr) {
-          console.error('[AssistantController] Fallback request failed:', fallbackErr);
+        } catch (netErr) {
+          console.warn('[AssistantController] Primary endpoint network error:', netErr);
         }
-      }
 
-      if (!res || !res.ok) {
-        const status = res ? res.status : 'offline';
-        throw new Error(`Request failed (${status})`);
-      }
-      const data = await res.json();
-      typingEl.remove();
-
-      // Track confirmed entity from response
-      if (data.last_entity) {
-        this.lastConfirmedEntity = data.last_entity;
-      } else if (data.locationId) {
-        this.lastConfirmedEntity = {
-          id: data.locationId,
-          name: data.title || data.locationId,
-        };
-      }
-
-      // Track assistant reply in session history
-      if (data.reply) {
-        this.sessionHistory.push({ role: 'assistant', content: data.reply });
-        if (this.sessionHistory.length > 10) {
-          this.sessionHistory = this.sessionHistory.slice(-10);
+        // Retry via legacy fallback if primary failed
+        if (!res || !res.ok) {
+          try {
+            res = await fetch('/api/chat', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                message,
+                history: this.sessionHistory,
+                last_entity: this.lastConfirmedEntity,
+              }),
+            });
+          } catch (fallbackErr) {
+            console.error('[AssistantController] Fallback request failed:', fallbackErr);
+          }
         }
-        this._saveChatState();
-      }
 
-      // Only execute actions that explicitly requested hands-free auto_execute
-      const autoActions = (data.actions || []).filter(a => a.auto_execute);
-      if (autoActions.length > 0) {
-        this._dispatchActions(autoActions);
-      }
+        if (!res || !res.ok) {
+          const status = res ? res.status : 'offline';
+          throw new Error(`Request failed (${status})`);
+        }
+        const data = await res.json();
+        typingEl.remove();
 
-      this._addBotMessage(data.reply, {
-        actions: data.actions || [],
-        suggestions: data.suggestions || [],
-        location_card: data.location_card || null,
-      });
+        // Track confirmed entity from response
+        if (data.last_entity) {
+          this.lastConfirmedEntity = data.last_entity;
+        } else if (data.locationId) {
+          this.lastConfirmedEntity = {
+            id: data.locationId,
+            name: data.title || data.locationId,
+          };
+        }
+
+        // Track assistant reply in session history
+        if (data.reply) {
+          this.sessionHistory.push({ role: 'assistant', content: data.reply });
+          if (this.sessionHistory.length > 10) {
+            this.sessionHistory = this.sessionHistory.slice(-10);
+          }
+          this._saveChatState();
+        }
+
+        // Only execute actions that explicitly requested hands-free auto_execute
+        const autoActions = (data.actions || []).filter(a => a.auto_execute);
+        if (autoActions.length > 0) {
+          this._dispatchActions(autoActions);
+        }
+
+        this._addBotMessage(data.reply, {
+          actions: data.actions || [],
+          suggestions: data.suggestions || [],
+          location_card: data.location_card || null,
+          location_cards: data.location_cards || null,
+        });
+      }
     } catch (err) {
       typingEl.remove();
       this._addBotMessage(
@@ -486,7 +600,130 @@ class AssistantController {
     return actionsEl.children.length > 0 ? actionsEl : null;
   }
 
-  _addBotMessage(text, { actions = [], suggestions = [], location_card = null } = {}, save = true) {
+
+  _renderCardsIntoElement(el, location_cards, location_card, actions = []) {
+    let cards = [];
+    if (Array.isArray(location_cards) && location_cards.length > 0) {
+      cards = location_cards;
+    } else if (location_card && location_card.title) {
+      cards = [location_card];
+    }
+
+    // STRICT RULES:
+    // - For count-based / multi-location queries, render individual cards if count is 3 or fewer.
+    // - If more than 3 entities match, do not generate any cards.
+    // - Never combine multiple locations into one generic card.
+    if (cards.length === 0 || cards.length > 3) {
+      if (cards.length === 0 && Array.isArray(actions) && actions.length > 0) {
+        const actionsEl = this._createActionButtons(actions);
+        if (actionsEl) el.appendChild(actionsEl);
+      }
+      return;
+    }
+
+    // Render an individual card for every matching entity (each with its own info, map button, directions button)
+    for (const c of cards) {
+      const cardActions = (Array.isArray(c.actions) && c.actions.length > 0) ? c.actions : actions;
+      this._renderCardIntoElement(el, c, cardActions);
+    }
+  }
+
+  _renderCardIntoElement(el, location_card, actions = []) {
+    if (!location_card || !location_card.title) return;
+    const cardEl = document.createElement('div');
+    cardEl.className = 'assistant-location-card';
+
+    let icon = '📍';
+    const cat = (location_card.category || '').toLowerCase();
+    let tagText = location_card.category ? location_card.category.toUpperCase() : 'CAMPUS';
+    if (cat.includes('study') || cat.includes('library')) { icon = '📚'; tagText = 'LIBRARY'; }
+    else if (cat.includes('food') || cat.includes('canteen') || cat.includes('mall')) { icon = '🍔'; tagText = 'DINING'; }
+    else if (cat.includes('health') || cat.includes('doctor')) { icon = '🏥'; tagText = 'HEALTH'; }
+    else if (cat.includes('finance') || cat.includes('atm')) { icon = '🏧'; tagText = 'ATM'; }
+    else if (cat.includes('stationery') || cat.includes('print')) { icon = '🖨️'; tagText = 'PRINT'; }
+    else if (cat.includes('faculty') || cat.includes('hod')) { icon = '👨‍🏫'; tagText = 'FACULTY'; }
+    else if (cat.includes('block') || cat.includes('academic')) { icon = '🏛️'; tagText = 'BLOCK'; }
+    else if (cat.includes('direction') || cat.includes('route')) { icon = '🧭'; tagText = 'ROUTE'; }
+    else if (location_card.subtitle && location_card.subtitle.length <= 16) { tagText = location_card.subtitle; }
+
+    let headerHtml = `
+      <div class="assistant-loc-card-header">
+        <div class="assistant-loc-card-title">${icon} <strong>${this._escapeHtml(location_card.title)}</strong></div>
+        <span class="assistant-loc-card-tag">${this._escapeHtml(tagText)}</span>
+      </div>
+    `;
+
+    let detailsHtml = '<div class="assistant-loc-card-details">';
+    if (location_card.subtitle && tagText !== location_card.subtitle) {
+      detailsHtml += `
+        <div class="assistant-loc-card-row" style="font-weight: 600; color: var(--color-primary, #2563eb);">
+          <span class="assistant-loc-text">${this._escapeHtml(location_card.subtitle)}</span>
+        </div>
+      `;
+    }
+    if (location_card.location) {
+      detailsHtml += `
+        <div class="assistant-loc-card-row">
+          <span class="assistant-loc-icon">📍</span>
+          <span class="assistant-loc-text">${this._escapeHtml(location_card.location)}</span>
+          ${location_card.code ? `<span class="assistant-loc-badge">${this._escapeHtml(location_card.code)}</span>` : ''}
+        </div>
+      `;
+    }
+    if (location_card.hours) {
+      detailsHtml += `
+        <div class="assistant-loc-card-row">
+          <span class="assistant-loc-icon">🕒</span>
+          <span class="assistant-loc-text">${this._escapeHtml(location_card.hours)}</span>
+        </div>
+      `;
+    }
+    detailsHtml += '</div>';
+
+    cardEl.innerHTML = headerHtml + detailsHtml;
+
+    const effectiveActions = (Array.isArray(location_card.actions) && location_card.actions.length > 0)
+      ? location_card.actions
+      : actions;
+
+    if (Array.isArray(effectiveActions) && effectiveActions.length > 0) {
+      const actionsEl = this._createActionButtons(effectiveActions);
+      if (actionsEl) {
+        cardEl.appendChild(actionsEl);
+      }
+    }
+
+    el.appendChild(cardEl);
+  }
+
+  _renderFollowupsIntoElement(el, suggestions = []) {
+    if (!Array.isArray(suggestions) || suggestions.length === 0) return;
+    const followups = suggestions.slice(0, 2);
+    const containerEl = document.createElement('div');
+    containerEl.className = 'assistant-followups';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'assistant-followup-title';
+    titleEl.textContent = 'Suggested follow-up:';
+    containerEl.appendChild(titleEl);
+
+    for (const q of followups) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'assistant-followup-chip';
+      btn.innerHTML = `<span class="assistant-followup-icon">💬</span><span class="assistant-followup-text">${this._escapeHtml(q)}</span>`;
+      btn.addEventListener('click', () => {
+        this.inputEl.value = q;
+        if (this.formEl) {
+          this.formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+        }
+      });
+      containerEl.appendChild(btn);
+    }
+    el.appendChild(containerEl);
+  }
+
+  _addBotMessage(text, { actions = [], suggestions = [], location_card = null, location_cards = null } = {}, save = true) {
     const el = document.createElement('div');
     el.className = 'assistant-msg assistant-msg--bot';
 
@@ -496,102 +733,12 @@ class AssistantController {
     textEl.innerHTML = this._formatResponseHtml(text);
     el.appendChild(textEl);
 
-    // 2. Dedicated Location Card (ONLY location details appear in a card)
-    if (location_card && location_card.title) {
-      const cardEl = document.createElement('div');
-      cardEl.className = 'assistant-location-card';
-
-      let icon = '📍';
-      const cat = (location_card.category || '').toLowerCase();
-      let tagText = location_card.category ? location_card.category.toUpperCase() : 'CAMPUS';
-      if (cat.includes('study') || cat.includes('library')) { icon = '📚'; tagText = 'LIBRARY'; }
-      else if (cat.includes('food') || cat.includes('canteen') || cat.includes('mall')) { icon = '🍔'; tagText = 'DINING'; }
-      else if (cat.includes('health') || cat.includes('doctor')) { icon = '🏥'; tagText = 'HEALTH'; }
-      else if (cat.includes('finance') || cat.includes('atm')) { icon = '🏧'; tagText = 'ATM'; }
-      else if (cat.includes('stationery') || cat.includes('print')) { icon = '🖨️'; tagText = 'PRINT'; }
-      else if (cat.includes('faculty') || cat.includes('hod')) { icon = '👨‍🏫'; tagText = 'FACULTY'; }
-      else if (cat.includes('block') || cat.includes('academic')) { icon = '🏛️'; tagText = 'BLOCK'; }
-      else if (cat.includes('direction') || cat.includes('route')) { icon = '🧭'; tagText = 'ROUTE'; }
-      else if (location_card.subtitle && location_card.subtitle.length <= 16) { tagText = location_card.subtitle; }
-
-      let headerHtml = `
-        <div class="assistant-loc-card-header">
-          <div class="assistant-loc-card-title">${icon} <strong>${this._escapeHtml(location_card.title)}</strong></div>
-          <span class="assistant-loc-card-tag">${this._escapeHtml(tagText)}</span>
-        </div>
-      `;
-
-      let detailsHtml = '<div class="assistant-loc-card-details">';
-      if (location_card.subtitle && tagText !== location_card.subtitle) {
-        detailsHtml += `
-          <div class="assistant-loc-card-row" style="font-weight: 600; color: var(--color-primary, #2563eb);">
-            <span class="assistant-loc-text">${this._escapeHtml(location_card.subtitle)}</span>
-          </div>
-        `;
-      }
-      if (location_card.location) {
-        detailsHtml += `
-          <div class="assistant-loc-card-row">
-            <span class="assistant-loc-icon">📍</span>
-            <span class="assistant-loc-text">${this._escapeHtml(location_card.location)}</span>
-            ${location_card.code ? `<span class="assistant-loc-badge">${this._escapeHtml(location_card.code)}</span>` : ''}
-          </div>
-        `;
-      }
-      if (location_card.hours) {
-        detailsHtml += `
-          <div class="assistant-loc-card-row">
-            <span class="assistant-loc-icon">🕒</span>
-            <span class="assistant-loc-text">${this._escapeHtml(location_card.hours)}</span>
-          </div>
-        `;
-      }
-      detailsHtml += '</div>';
-
-      cardEl.innerHTML = headerHtml + detailsHtml;
-
-      // Attach map and directions action buttons directly inside the location card
-      if (Array.isArray(actions) && actions.length > 0) {
-        const actionsEl = this._createActionButtons(actions);
-        if (actionsEl) {
-          cardEl.appendChild(actionsEl);
-        }
-      }
-
-      el.appendChild(cardEl);
-    } else if (Array.isArray(actions) && actions.length > 0) {
-      // Standalone actions without explicit location card
-      const actionsEl = this._createActionButtons(actions);
-      if (actionsEl) {
-        el.appendChild(actionsEl);
-      }
-    }
+    // 2. Dedicated Location Cards (render separate card for each matching entity if <= 3, 0 if > 3)
+    this._renderCardsIntoElement(el, location_cards, location_card, actions);
 
     // 3. Exactly 2 Follow-up Questions Generated According to Chat
     if (Array.isArray(suggestions) && suggestions.length > 0) {
-      const followups = suggestions.slice(0, 2);
-      const containerEl = document.createElement('div');
-      containerEl.className = 'assistant-followups';
-
-      const titleEl = document.createElement('div');
-      titleEl.className = 'assistant-followup-title';
-      titleEl.textContent = 'Suggested follow-up:';
-      containerEl.appendChild(titleEl);
-
-      for (const q of followups) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'assistant-followup-chip';
-        btn.innerHTML = `<span class="assistant-followup-icon">💬</span><span class="assistant-followup-text">${this._escapeHtml(q)}</span>`;
-        btn.addEventListener('click', () => {
-          this.inputEl.value = q;
-          if (this.formEl) {
-            this.formEl.dispatchEvent(new Event('submit', { cancelable: true }));
-          }
-        });
-        containerEl.appendChild(btn);
-      }
-      el.appendChild(containerEl);
+      this._renderFollowupsIntoElement(el, suggestions);
     }
 
     this.messagesEl.appendChild(el);

@@ -46,19 +46,18 @@ logger = logging.getLogger("lpunavix.gemini")
 GENERATION_MODEL = os.getenv("GENERATION_MODEL", "gemini-3.6-flash")
 FALLBACK_GENERATION_MODELS = [
     "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
+    "gemini-3.5-flash",
 ]
-MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "4.0"))
+MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "3.5"))
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini_worker")
 
 _client: Optional[Any] = None
 
 
-def get_client() -> Optional[Any]:
+def get_client(force_insecure: bool = False) -> Optional[Any]:
     global _client
-    if _client is not None:
+    if _client is not None and not force_insecure:
         return _client
     if not GENAI_AVAILABLE or genai is None:
         return None
@@ -66,9 +65,22 @@ def get_client() -> Optional[Any]:
     if not api_key:
         return None
     try:
-        _client = genai.Client(api_key=api_key)
+        bypass_ssl = force_insecure or os.environ.get("GEMINI_SSL_VERIFY", "true").lower() in ("false", "0", "no")
+        if bypass_ssl and types is not None and hasattr(types, "HttpOptions"):
+            http_opts = types.HttpOptions(client_args={"verify": False})
+            _client = genai.Client(api_key=api_key, http_options=http_opts)
+        else:
+            _client = genai.Client(api_key=api_key)
         return _client
-    except Exception:
+    except Exception as ex:
+        logger.warning(f"[GeminiClient] Client init error: {ex}. Retrying with verify=False...")
+        try:
+            if types is not None and hasattr(types, "HttpOptions"):
+                http_opts = types.HttpOptions(client_args={"verify": False})
+                _client = genai.Client(api_key=api_key, http_options=http_opts)
+                return _client
+        except Exception:
+            pass
         return None
 
 
@@ -104,6 +116,10 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
                 if ("429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg) and attempt < 5:
                     sleep_time = 15 * (attempt + 1)
                     time.sleep(sleep_time)
+                    continue
+                if ("CERTIFICATE_VERIFY_FAILED" in err_msg or "self-signed certificate" in err_msg) and attempt == 0:
+                    logger.warning("[GeminiClient] SSL certificate verify failed (mobile hotspot or proxy detected). Reconnecting with verify=False...")
+                    client = get_client(force_insecure=True)
                     continue
                 raise
     return all_embeddings
@@ -509,7 +525,7 @@ def generate_reply_stream(
         worker_thread.start()
 
         # Allow 6.0s for heavier models (e.g. 3.8-flash) or initial cold start
-        eff_timeout = max(timeout_sec, 6.0) if ("3.8" in model_name or "pro" in model_name) else timeout_sec
+        eff_timeout = max(timeout_sec, 4.0) if ("3.8" in model_name or "pro" in model_name) else timeout_sec
         try:
             tag, val = q.get(timeout=eff_timeout)
             if tag == "error":

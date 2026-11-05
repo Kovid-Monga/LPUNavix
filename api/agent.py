@@ -1558,7 +1558,11 @@ def run_campus_agent(
     # -----------------------------------------------------------------------
     # 12. Tier 2 Semantic Vector Search Fallback
     # -----------------------------------------------------------------------
-    matches = vs.search(msg, top_k=3, threshold=0.50)
+    try:
+        matches = vs.search(msg, top_k=3, threshold=0.50)
+    except Exception as vs_err:
+        logger.warning(f"[Agent] Vector search lookup failed ({vs_err}). Falling back to campus direct match.")
+        matches = []
     # Filter out connection documents unless the user specifically asked for corridors
     if not is_corridor_query:
         matches = [m for m in matches if m[0].get("source_collection") != "CAMPUS_BLOCK_CONNECTIONS"]

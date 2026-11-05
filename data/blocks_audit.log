@@ -105,3 +105,6 @@
 [2026-10-31T13:04:44.316334+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_1ea228cb402b] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
 [2026-10-31T13:04:44.341001+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_1ea228cb402b] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
 [2026-10-31T13:04:44.351912+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-11-04T08:02:39.713178+00:00] [USER:kovid] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from 128.185.168.218
+[2026-11-04T08:03:05.366705+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_0499211561b4] Blocked segment 'Campus Footpath' (31.252330,75.703096__31.252333,75.702884): Footpath maintenance / Repair
+[2026-11-04T08:03:40.829705+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_0499211561b4] Unblocked Campus Footpath (31.252330,75.703096__31.252333,75.702884)

@@ -117,6 +117,27 @@ const CAMPUS_GROUPS = [
     centerCoords: [31.2568, 75.7049],
     desc: "Campus Girls Residential Area clustering Girls Hostels (GH-1, GH-2, GH-3, GH-4) and Girls Studios (GS-11, GS-12).",
     image: ""
+  },
+  {
+    id: "food-court",
+    name: "Food Court",
+    category: "food",
+    type: "Food Court",
+    tags: [
+      "food court", "food courts", "central cafe", "mb food square", "34 food court",
+      "food court behind boys apartment", "food court behind bh1", "cafe", "food",
+      "dining", "canteen", "eateries", "restaurants", "snacks"
+    ],
+    blocks: [
+      "central-cafe",
+      "mb-food-square",
+      "34-food-court",
+      "food-court-behind-boys-apartment",
+      "food-court-behind-bh1"
+    ],
+    centerCoords: [31.25358317379312, 75.70466312444099],
+    desc: "Campus food courts and dining hubs including Central Cafe, MB Food Square, 34 Food Court, Food Court Behind Boys Apartment, and Food Court Behind BH1.",
+    image: ""
   }
 ];
 
@@ -928,6 +949,92 @@ var CAMPUS_LOCATIONS = window.CAMPUS_LOCATIONS = [
     tags: ["gs 12", "gs12", "gs-12", "girls studio 12", "girls studios 12", "studio 12", "girls studio", "girls studios", "gs", "studio", "apartment", "residential", "hostels"],
     desc: "Girls Studio 12 (GS-12) offering studio accommodations on the LPU campus.",
     hours: "24 Hours (Gate Timings Apply)",
+    phone: "",
+    image: ""
+  },
+  // --- Food Courts ---
+  {
+    id: "central-cafe",
+    name: "Central Cafe",
+    groupId: "food-court",
+    groupName: "Food Court",
+    category: "food",
+    type: "Food Court",
+    lat: 31.25780607055126,
+    lng: 75.70822886201387,
+    floor: "Ground Level",
+    facilities: ["Dining Area", "Fast Food", "Beverages", "Seating Area"],
+    tags: ["central cafe", "central café", "cafe", "food court", "food", "dining", "snacks", "beverages"],
+    desc: "Central Cafe is a popular campus food court and dining spot offering a variety of quick bites, meals, and beverages.",
+    hours: "8:00 AM - 10:00 PM",
+    phone: "",
+    image: ""
+  },
+  {
+    id: "mb-food-square",
+    name: "MB Food Square",
+    groupId: "food-court",
+    groupName: "Food Court",
+    category: "food",
+    type: "Food Court",
+    lat: 31.256593335994054,
+    lng: 75.70844800001626,
+    floor: "Ground Level",
+    facilities: ["Food Court", "Multiple Food Stalls", "Dining Area", "Seating Area"],
+    tags: ["mb food square", "mb food court", "mb food", "food square", "food court", "food", "dining", "eateries"],
+    desc: "MB Food Square is a multi-vendor food court hub featuring diverse food stalls, eateries, and open seating for students and staff.",
+    hours: "8:00 AM - 10:00 PM",
+    phone: "",
+    image: ""
+  },
+  {
+    id: "34-food-court",
+    name: "34 Food Court",
+    groupId: "food-court",
+    groupName: "Food Court",
+    category: "food",
+    type: "Food Court",
+    lat: 31.25066898363555,
+    lng: 75.70456468909266,
+    floor: "Ground Level",
+    facilities: ["Food Court", "Quick Service Eateries", "Dining Area", "Seating Area"],
+    tags: ["34 food court", "food court 34", "block 34 food court", "food court", "food", "dining", "cafe"],
+    desc: "34 Food Court located near Block 34, serving a wide selection of cuisines, snacks, and refreshments for students and visitors.",
+    hours: "8:00 AM - 10:00 PM",
+    phone: "",
+    image: ""
+  },
+  {
+    id: "food-court-behind-boys-apartment",
+    name: "Food Court Behind Boys Apartment",
+    groupId: "food-court",
+    groupName: "Food Court",
+    category: "food",
+    type: "Food Court",
+    lat: 31.25227247214967,
+    lng: 75.70180683302407,
+    floor: "Ground Level",
+    facilities: ["Food Outlets", "Evening Snacks", "Dining Area", "Takeaway"],
+    tags: ["food court behind boys apartment", "boys apartment food court", "behind boys apartment", "food court", "food", "dining"],
+    desc: "Food Court located behind the Boys Apartments offering meals, snacks, and beverages with convenient access for hostel residents.",
+    hours: "8:00 AM - 11:00 PM",
+    phone: "",
+    image: ""
+  },
+  {
+    id: "food-court-behind-bh1",
+    name: "Food Court Behind BH1",
+    groupId: "food-court",
+    groupName: "Food Court",
+    category: "food",
+    type: "Food Court",
+    lat: 31.250575006635067,
+    lng: 75.70026723805807,
+    floor: "Ground Level",
+    facilities: ["Food Outlets", "Canteen", "Dining Area", "Fast Food"],
+    tags: ["food court behind bh1", "bh1 food court", "behind bh1", "food court", "food", "dining", "bh-1 food"],
+    desc: "Food Court located behind Boys Hostel 1 (BH-1), providing fresh food, snacks, and dining options for students.",
+    hours: "8:00 AM - 11:00 PM",
     phone: "",
     image: ""
   }

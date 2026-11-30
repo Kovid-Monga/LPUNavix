@@ -1944,7 +1944,7 @@ class CampusDataLoader:
 
             {"id": "concept_study", "name": "Study & Reading", "aliases": ["study", "reading", "read books", "quiet place", "quite place", "quiet", "quite", "peaceful place", "peaceful spot", "silent place", "calm place", "exam prep", "self study", "place to study", "where can i study", "somewhere quiet", "library", "books", "reading room", "study area", "study lounge"]},
 
-            {"id": "concept_food", "name": "Food & Dining", "aliases": ["food", "lunch", "dinner", "eat", "cafe", "restaurant", "snack", "hungry", "food court", "paneer", "dosa", "doss", "pizza", "burger", "meal", "breakfast", "dining", "grab", "canteen", "chai", "coffee", "beverage", "tea"]},
+            {"id": "concept_food", "name": "Food & Dining", "aliases": ["food", "lunch", "dinner", "eat", "cafe", "restaurant", "snack", "hungry", "food court", "paneer", "dosa", "doss", "pizza", "burger", "meal", "breakfast", "dining", "grab", "canteen", "chai", "coffee", "beverage", "tea", "bhook", "bhuuk", "bhuk", "bhookh", "khana"]},
 
             {"id": "concept_cash", "name": "Cash & Banking", "aliases": ["cash", "atm", "atms", "money", "withdraw", "bank", "banking"]},
 

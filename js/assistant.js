@@ -188,8 +188,23 @@ class AssistantController {
     }
     this._saveChatState();
 
-    // Live GPS telemetry (if consented & available)
+    // Live GPS telemetry (auto-fetch silently if missing so nearest/lost/food queries always have coordinates)
     let user_location = null;
+    if (window.CampusMap && !window.CampusMap.currentUserCoords && navigator.geolocation) {
+      try {
+        const pos = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 2000,
+            maximumAge: 60000,
+          });
+        });
+        window.CampusMap.currentUserCoords = [pos.coords.latitude, pos.coords.longitude];
+        window.CampusMap.currentUserAccuracy = pos.coords.accuracy || 15.0;
+      } catch (_) {
+        // Permission denied or GPS unavailable; proceed gracefully without coordinates
+      }
+    }
     if (window.CampusMap && window.CampusMap.currentUserCoords) {
       user_location = {
         lat: window.CampusMap.currentUserCoords[0],
@@ -226,8 +241,51 @@ class AssistantController {
           let botMsgEl = null;
           let textEl = null;
           let accumulatedText = '';
+          let displayedText = '';
+          let pendingText = '';
+          let streamFinished = false;
+          let finalDoneReply = '';
           let meta = { actions: [], suggestions: [], location_card: null, last_entity: null };
           let initialized = false;
+          let revealTimer = null;
+          let resolveDrain = null;
+          const drainPromise = new Promise((res) => { resolveDrain = res; });
+
+          const ensureBotBubble = () => {
+            if (!initialized) {
+              typingEl.remove();
+              botMsgEl = document.createElement('div');
+              botMsgEl.className = 'assistant-msg assistant-msg--bot';
+              textEl = document.createElement('div');
+              textEl.className = 'assistant-msg-text';
+              botMsgEl.appendChild(textEl);
+              this.messagesEl.appendChild(botMsgEl);
+              initialized = true;
+            }
+          };
+
+          const startRevealLoop = () => {
+            if (revealTimer) return;
+            revealTimer = setInterval(() => {
+              if (pendingText.length > 0 && textEl) {
+                // Reveal smoothly character-by-character / word-by-word, accelerating slightly if buffered
+                const step = pendingText.length > 120 ? 8 : (pendingText.length > 45 ? 4 : 2);
+                displayedText += pendingText.slice(0, step);
+                pendingText = pendingText.slice(step);
+                textEl.innerHTML = this._formatResponseHtml(displayedText);
+                this._scrollToBottom();
+              } else if (streamFinished) {
+                clearInterval(revealTimer);
+                revealTimer = null;
+                if (finalDoneReply && textEl) {
+                  accumulatedText = finalDoneReply;
+                  textEl.innerHTML = this._formatResponseHtml(finalDoneReply);
+                  this._scrollToBottom();
+                }
+                if (resolveDrain) resolveDrain();
+              }
+            }, 18);
+          };
 
           while (true) {
             const { done, value } = await reader.read();
@@ -249,35 +307,21 @@ class AssistantController {
                   meta.location_cards = event.location_cards || [];
                   meta.last_entity = event.last_entity || null;
                   if (meta.last_entity) this.lastConfirmedEntity = meta.last_entity;
-
-                  if (!initialized) {
-                    typingEl.remove();
-                    botMsgEl = document.createElement('div');
-                    botMsgEl.className = 'assistant-msg assistant-msg--bot';
-                    textEl = document.createElement('div');
-                    textEl.className = 'assistant-msg-text';
-                    botMsgEl.appendChild(textEl);
-                    this.messagesEl.appendChild(botMsgEl);
-                    initialized = true;
-                  }
+                  ensureBotBubble();
                 } else if (event.type === 'chunk') {
-                  if (!initialized) {
-                    typingEl.remove();
-                    botMsgEl = document.createElement('div');
-                    botMsgEl.className = 'assistant-msg assistant-msg--bot';
-                    textEl = document.createElement('div');
-                    textEl.className = 'assistant-msg-text';
-                    botMsgEl.appendChild(textEl);
-                    this.messagesEl.appendChild(botMsgEl);
-                    initialized = true;
-                  }
+                  ensureBotBubble();
                   accumulatedText += event.text;
-                  textEl.innerHTML = this._formatResponseHtml(accumulatedText);
-                  this._scrollToBottom();
+                  pendingText += event.text;
+                  startRevealLoop();
                 } else if (event.type === 'done') {
                   if (event.reply) {
-                    accumulatedText = event.reply;
-                    if (textEl) textEl.innerHTML = this._formatResponseHtml(accumulatedText);
+                    finalDoneReply = event.reply;
+                    if (!accumulatedText) {
+                      ensureBotBubble();
+                      accumulatedText = event.reply;
+                      pendingText += event.reply;
+                      startRevealLoop();
+                    }
                   }
                   if (event.suggestions) {
                     meta.suggestions = event.suggestions;
@@ -296,6 +340,15 @@ class AssistantController {
                 console.warn('[AssistantController] SSE chunk parse error:', e);
               }
             }
+          }
+
+          streamFinished = true;
+          if (revealTimer) {
+            await drainPromise;
+          } else if (finalDoneReply && textEl) {
+            accumulatedText = finalDoneReply;
+            textEl.innerHTML = this._formatResponseHtml(finalDoneReply);
+            this._scrollToBottom();
           }
 
           if (initialized && botMsgEl) {
@@ -467,12 +520,17 @@ class AssistantController {
       window.UIController.showLocationDetails(matched, false, 'minimized');
     }
 
-    // 4. Center map camera with 3D pitch and focus
-    if (coordinates && coordinates.length === 2 && window.CampusMap && window.CampusMap.map) {
+    // 4. Center map camera cleanly (top-down north-up, padded above the minimized bottom sheet)
+    const targetLat = (coordinates && coordinates.length === 2) ? coordinates[0] : (matched && matched.lat);
+    const targetLng = (coordinates && coordinates.length === 2) ? coordinates[1] : (matched && matched.lng);
+    if (targetLat && targetLng && window.CampusMap && window.CampusMap.map) {
       window.CampusMap.map.flyTo({
-        center: [coordinates[1], coordinates[0]],
+        center: [targetLng, targetLat],
         zoom: 17.5,
-        pitch: 45,
+        pitch: 0,
+        bearing: 0,
+        padding: { top: 40, bottom: 180, left: 20, right: 20 },
+        duration: 900,
         essential: true,
       });
       if (matched && matched.id && typeof window.CampusMap.revealLocation === 'function') {

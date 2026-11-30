@@ -45,6 +45,40 @@ def is_user_on_campus(lat: float, lng: float) -> bool:
     return CAMPUS_LAT_MIN <= lat <= CAMPUS_LAT_MAX and CAMPUS_LNG_MIN <= lng <= CAMPUS_LNG_MAX
 
 
+OUTSIDE_CAMPUS_NOTICE = (
+    "Your current GPS location appears to be outside the LPU campus boundary — "
+    "please reach the LPU Main Gate first."
+)
+
+
+def get_nearest_campus_landmarks(
+    lat: float,
+    lng: float,
+    dl: CampusDataLoader,
+    limit: int = 3,
+) -> List[Tuple[Dict[str, Any], float, List[float]]]:
+    """Returns the closest verified campus locations sorted by Haversine distance in meters."""
+    scored: List[Tuple[Dict[str, Any], float, List[float]]] = []
+    seen_names: set = set()
+    for loc in dl.locations:
+        c_lat = loc.get("lat")
+        c_lng = loc.get("lng")
+        if c_lat is None or c_lng is None:
+            coords = loc.get("coordinates") or loc.get("centerCoords")
+            if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                c_lat, c_lng = coords[0], coords[1]
+        if c_lat is None or c_lng is None:
+            continue
+        name_key = str(loc.get("name") or "").strip().lower()
+        if not name_key or name_key in seen_names:
+            continue
+        seen_names.add(name_key)
+        dist = haversine_distance_m(lat, lng, float(c_lat), float(c_lng))
+        scored.append((loc, dist, [float(c_lat), float(c_lng)]))
+    scored.sort(key=lambda x: x[1])
+    return scored[:limit]
+
+
 class UserLocation(BaseModel):
     lat: float
     lng: float
@@ -151,8 +185,13 @@ def build_individual_location_cards(
         return []
 
     cards: List[LocationCard] = []
+    seen_card_names: set = set()
     for item in entities:
         name = item.get("name", "Campus Location")
+        norm_name = name.strip().lower()
+        if norm_name in seen_card_names:
+            continue
+        seen_card_names.add(norm_name)
         coords = (
             item.get("centerCoords")
             or item.get("coordinates")
@@ -282,6 +321,7 @@ def select_location_cards(
 
     resolved_entities: List[Dict[str, Any]] = []
     seen_ids = set()
+    seen_names = set()
 
     for raw_id in chosen_ids:
         clean_id = str(raw_id).strip().lower()
@@ -289,24 +329,27 @@ def select_location_cards(
             continue
         if clean_id.startswith("office-tpc-32-floor"):
             clean_id = "office-tpc-32"
+        if clean_id.startswith("group::"):
+            clean_id = clean_id.split("::", 1)[1].strip()
 
         if clean_id in seen_ids:
             continue
 
-        # 1. Lookup in candidate records
+        # 1. Lookup in candidate records, preferring verified data.js location/office over generic group
         entity = candidates_by_id.get(clean_id)
-        # 2. Lookup in verified data.js database
-        if not entity or clean_id == "office-tpc-32":
-            verified = dl.get_verified_entity(clean_id)
-            if verified:
-                entity = {**verified, **(entity or {})}
+        verified = dl.get_verified_entity(clean_id)
+        if verified:
+            entity = {**(entity or {}), **verified}
 
         if entity:
-            ent_id = entity.get("id") or clean_id
-            if ent_id in seen_ids:
+            ent_id = str(entity.get("id") or clean_id).strip().lower()
+            ent_name = str(entity.get("name") or "").strip().lower()
+            if ent_id in seen_ids or (ent_name and ent_name in seen_names):
                 continue
             seen_ids.add(ent_id)
             seen_ids.add(clean_id)
+            if ent_name:
+                seen_names.add(ent_name)
             if not entity.get("lat") and not entity.get("coordinates") and not entity.get("centerCoords"):
                 base_ent = dl.get_verified_entity(clean_id)
                 if base_ent:
@@ -362,6 +405,26 @@ def get_multi_entity_candidates(query: str, dl: CampusDataLoader) -> Tuple[List[
         meds = [loc for loc in dl.locations if loc.get("id") == "uni-health-center"]
         if meds:
             return meds, "medical facility"
+
+    # 6. Food Courts / Dining / Cafes / Food
+    if re.search(r"\b(food\s*courts?|food\s*spots?|food\s*outlets?|cafes?|cafeterias?|canteens?|restaurants?|dining)\b", q):
+        if not any(spec in q for spec in ["central cafe", "mb food", "34 food", "boys apartment", "bh1", "bh-1"]):
+            foods = [
+                loc for loc in dl.locations
+                if loc.get("category") == "food" or loc.get("type") == "Food Court"
+            ]
+            if foods:
+                return foods, "food court"
+
+    # 7. Hostels (Boys / Girls)
+    if re.search(r"\bboys?\s*hostels?\b", q) and not re.search(r"\bbh[\s\-]*\d+\b", q):
+        bhs = [loc for loc in dl.locations if loc.get("type") == "Boys Hostel"]
+        if bhs:
+            return bhs, "boys hostel"
+    if re.search(r"\bgirls?\s*hostels?\b", q) and not re.search(r"\bgh[\s\-]*\d+\b", q):
+        ghs = [loc for loc in dl.locations if loc.get("type") == "Girls Hostel"]
+        if ghs:
+            return ghs, "girls hostel"
 
     return [], None
 
@@ -474,7 +537,7 @@ def generate_dynamic_reply(
             if raw_reply and len(raw_reply.strip()) > 5:
                 return _parse_llm_response(raw_reply, default_questions)
         except Exception as e:
-            logger.warning(f"[Agent] Online Gemini generation failed: {e}. Using offline fallback.")
+            logger.warning(f"[Agent] Online Gemini generation failed: {gemini_client._summarize_error(e)}. Using offline fallback.")
 
     offline_reply = gemini_client._format_grounded_fallback(user_query, context_records, match_quality)
     clean_reply, fallback_qs, fb_ids = _parse_llm_response(offline_reply, default_questions)
@@ -507,7 +570,7 @@ def generate_dynamic_reply_stream(
             accumulated_chunks.append(chunk)
             yield {"type": "chunk", "text": chunk}
     except Exception as e:
-        logger.warning(f"[Agent] Streaming generation failed: {e}")
+        logger.warning(f"[Agent] Streaming generation failed: {gemini_client._summarize_error(e)}")
 
     full_text = "".join(accumulated_chunks).strip()
     if full_text and len(full_text) > 5:
@@ -679,7 +742,8 @@ def run_campus_agent(
     user_location: Optional[UserLocation] = None,
     last_entity: Optional[Dict[str, Any]] = None,
     history: Optional[List[Dict[str, Any]]] = None,
-    stream: bool = False
+    stream: bool = False,
+    _allow_rewrite: bool = True,
 ) -> Any:
     """
     Autonomous AI Campus Agent for LPUNavix.
@@ -876,6 +940,52 @@ def run_campus_agent(
         or msg_lower.strip() in ["lost", "i'm lost", "im lost"]
     )
     if is_physically_lost:
+        if user_location and user_location.lat and user_location.lng:
+            nearest_list = get_nearest_campus_landmarks(user_location.lat, user_location.lng, dl, limit=3)
+            if nearest_list:
+                nearest_loc, nearest_dist, nearest_coords = nearest_list[0]
+                on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
+
+                actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=nearest_coords, label=nearest_loc["name"], auto_execute=False))
+                actions.append(MapAction(
+                    action_type="SET_DIRECTIONS",
+                    start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"},
+                    end={"lat": nearest_coords[0], "lng": nearest_coords[1], "label": nearest_loc["name"]},
+                    label=nearest_loc["name"],
+                    auto_execute=False,
+                ))
+                loc_card = LocationCard(
+                    title=nearest_loc["name"],
+                    subtitle=f"Nearest Landmark (~{round(nearest_dist)}m away)",
+                    location=nearest_loc.get("floor") or "LPU Campus",
+                    hours=nearest_loc.get("hours", "Open during campus hours"),
+                    category=nearest_loc.get("category", "locations"),
+                    coordinates=nearest_coords,
+                    actions=actions,
+                )
+                other_landmarks_str = ", ".join(
+                    f"{loc['name']} (~{round(d)}m)" for loc, d, _ in nearest_list[1:]
+                )
+                context_records = [{
+                    "user_location_provided": True,
+                    "on_campus": on_campus,
+                    "outside_campus_notice": outside_notice,
+                    "nearest_landmark": nearest_loc["name"],
+                    "nearest_distance_meters": round(nearest_dist),
+                    "nearby_landmarks": [f"{loc['name']} (~{round(d)}m)" for loc, d, _ in nearest_list],
+                    "guidance": (
+                        f"The user says they are lost. Based on their live GPS location, they are currently nearest to "
+                        f"{nearest_loc['name']} (~{round(nearest_dist)} meters away). "
+                        f"Other nearby landmarks: {other_landmarks_str}. "
+                        + (f"IMPORTANT: {outside_notice} State this clearly, while still telling them the nearest campus landmark ({nearest_loc['name']}). " if not on_campus else "")
+                        + "Reassure them warmly, tell them where they are near, and ask where they would like to go."
+                    ),
+                }]
+                default_questions = [f"Directions to {nearest_loc['name']}", "Where is UniMall?"]
+                new_entity = {"name": nearest_loc["name"], "coordinates": nearest_coords, "category": nearest_loc.get("category")}
+                return emit_response(context_records, "confident", default_questions, loc_card, actions, new_entity)
+
         context_records = [{
             "name": "Campus Orientation",
             "desc": (
@@ -896,31 +1006,164 @@ def run_campus_agent(
         r"\b(?:where\s+can\s+i\s+(?:buy|get|purchase)|where\s+to\s+buy|buy|purchase|shop\s+for)\s+(?:a\s+)?(?:pen|pens|stationery|pencil|pencils|notebooks?|books?|paper)\b|\b(?:stationery\s+shop|tuck\s+shop|need\s+a\s+pen|where\s+to\s+get\s+pens?)\b",
         msg_lower
     ))
-    if buy_pen_query:
+    is_other_request = bool(re.search(
+        r"\b(?:any\s+other|other\s+(?:one|ones|options?|places?|spots?|shops?|tuck\s*shops?|food\s*courts?|courts?|hostels?|gates?|auditoriums?)|another\s+(?:one|place|spot|option|shop|court|hostel|gate)|somewhere\s+else|something\s+else|elsewhere|what\s+else|apart\s+from\s+(?:this|that))\b",
+        msg_lower
+    ))
+    if buy_pen_query and not is_other_request:
         stationery_options = dl.find_stationery()
-        primary_shop = next((s for s in stationery_options if "26" in s.get("id", "")), stationery_options[0] if stationery_options else None)
+        m_tuck_block = re.search(r"\b(?:block\s*|in\s*|at\s*)(\d{1,2})\b", msg_lower)
+        primary_shop = None
+        if m_tuck_block:
+            b_str = m_tuck_block.group(1)
+            primary_shop = next((s for s in stationery_options if b_str in str(s.get("id", "")) or f"block {b_str}" in str(s.get("name", "")).lower()), None)
+        if not primary_shop and user_location and user_location.lat and user_location.lng:
+            scored_shops = []
+            for s in stationery_options:
+                sc = s.get("coordinates")
+                if sc and len(sc) >= 2:
+                    scored_shops.append((s, haversine_distance_m(user_location.lat, user_location.lng, sc[0], sc[1])))
+            if scored_shops:
+                scored_shops.sort(key=lambda x: x[1])
+                primary_shop = scored_shops[0][0]
+        if not primary_shop:
+            primary_shop = next((s for s in stationery_options if "26" in str(s.get("id", ""))), stationery_options[0] if stationery_options else None)
+
+        shop_name = primary_shop.get("name") if primary_shop else "Stationery Tuck Shop (Block 26)"
+        shop_floor = primary_shop.get("floor") if primary_shop else "Block 26 (Basement)"
         coords = primary_shop.get("coordinates") if primary_shop else [31.25263, 75.702895]
-        actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=coords, label="Stationery Tuck Shop (Block 26)", auto_execute=False))
+        actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=coords, label=shop_name, auto_execute=False))
         actions.append(MapAction(
             action_type="SET_DIRECTIONS",
             start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"} if user_location else None,
-            end={"lat": coords[0], "lng": coords[1], "label": "Stationery Tuck Shop (Block 26)"},
-            label="Stationery Tuck Shop (Block 26)",
+            end={"lat": coords[0], "lng": coords[1], "label": shop_name},
+            label=shop_name,
             auto_execute=False
         ))
         loc_card = LocationCard(
-            title="Stationery Tuck Shop",
-            subtitle="Basement Tuck Shop (Block 26)",
-            location="Block 26 (Basement), LPU Campus",
-            hours="8:00 AM - 5:30 PM",
-            category="offices"
+            title=shop_name,
+            subtitle=primary_shop.get("type", "Stationery Tuck Shop") if primary_shop else "Basement Tuck Shop",
+            location=f"{shop_floor}, LPU Campus" if "campus" not in str(shop_floor).lower() else shop_floor,
+            hours=primary_shop.get("hours", "8:00 AM - 5:30 PM") if primary_shop else "8:00 AM - 5:30 PM",
+            category="offices",
+            coordinates=coords,
+            actions=actions,
         )
-        context_records = stationery_options + [{"name": "UniMall", "desc": "Retail stationery stores inside UniMall."}]
+        context_records = [primary_shop] if primary_shop else stationery_options
         match_quality = "confident"
-        default_questions = ["Where is Block 26 located?", "Where is UniMall located?"]
-        new_entity = {"name": "Stationery Tuck Shop (Block 26)", "coordinates": coords, "category": "offices"}
+        default_questions = ["Any other stationery tuck shops nearby?", "Where is UniMall located?"]
+        new_entity = {"name": shop_name, "coordinates": coords, "category": "stationery"}
 
         return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
+
+    # -----------------------------------------------------------------------
+    # 5.5 General Alternative / "Any Other" / "Somewhere Else" Follow-Up Handler
+    # -----------------------------------------------------------------------
+    if is_other_request:
+        prev_text = ""
+        if last_entity and last_entity.get("name"):
+            prev_text += " " + str(last_entity["name"]).lower()
+        if last_entity and last_entity.get("category"):
+            prev_text += " " + str(last_entity["category"]).lower()
+        if history:
+            for h in history[-4:]:
+                prev_text += " " + str(h.get("content", "")).lower()
+        combined_ctx = msg_lower + " " + prev_text
+
+        alt_pool: List[Dict[str, Any]] = []
+        alt_kind = "place"
+        if any(w in combined_ctx for w in ["food", "hungry", "eat", "dining", "cafe", "unimall", "canteen", "snack"]):
+            alt_pool = [loc for loc in dl.locations if loc.get("category") == "food" or loc.get("type") == "Food Court"]
+            alt_kind = "food court"
+        elif any(w in combined_ctx for w in ["tuck", "stationery", "stationary", "pen", "notebook"]):
+            alt_pool = dl.find_stationery()
+            alt_kind = "stationery tuck shop"
+        elif any(w in combined_ctx for w in ["auditorium", "audi", "unipolis", "mittal"]):
+            alt_pool = [loc for loc in dl.locations if loc.get("id") in ["sh-baldevraj-mittal-auditorium", "shanti-devi-mittal-auditorium", "unipolis"]]
+            alt_kind = "auditorium"
+        elif any(w in combined_ctx for w in ["gate", "entrance"]):
+            alt_pool = [loc for loc in dl.locations if "main-gate" in loc.get("id", "")]
+            alt_kind = "gate"
+        elif any(w in combined_ctx for w in ["boys hostel", "bh-"]):
+            alt_pool = [loc for loc in dl.locations if loc.get("type") == "Boys Hostel"]
+            alt_kind = "boys hostel"
+        elif any(w in combined_ctx for w in ["girls hostel", "gh-"]):
+            alt_pool = [loc for loc in dl.locations if loc.get("type") == "Girls Hostel"]
+            alt_kind = "girls hostel"
+
+        if alt_pool:
+            excluded_name = str(last_entity.get("name", "")).strip().lower() if last_entity else ""
+            filtered_pool = [
+                item for item in alt_pool
+                if str(item.get("name", "")).strip().lower() != excluded_name
+                and (not excluded_name or excluded_name not in str(item.get("name", "")).strip().lower())
+            ]
+            if not filtered_pool:
+                filtered_pool = alt_pool
+
+            on_campus = True
+            outside_notice = ""
+            if user_location and user_location.lat and user_location.lng:
+                on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
+                scored_alts = []
+                for item in filtered_pool:
+                    c_coords = item.get("coordinates") or ([item["lat"], item["lng"]] if item.get("lat") and item.get("lng") else None)
+                    if not c_coords:
+                        continue
+                    dist = haversine_distance_m(user_location.lat, user_location.lng, c_coords[0], c_coords[1])
+                    scored_alts.append((item, dist, c_coords))
+                scored_alts.sort(key=lambda x: x[1])
+                top_alts = [x[0] for x in scored_alts[:3]]
+                best_item, best_dist, best_coords = scored_alts[0]
+                alt_cards = build_individual_location_cards(top_alts, user_location, default_category=alt_kind)
+                if alt_cards:
+                    alt_cards[0].subtitle = f"Nearest Alternative (~{round(best_dist)}m away)"
+                actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=best_coords, label=best_item["name"], auto_execute=False))
+                actions.append(MapAction(
+                    action_type="SET_DIRECTIONS",
+                    start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"},
+                    end={"lat": best_coords[0], "lng": best_coords[1], "label": best_item["name"]},
+                    label=best_item["name"],
+                    auto_execute=False,
+                ))
+                context_records = [{
+                    "user_location_provided": True,
+                    "on_campus": on_campus,
+                    "outside_campus_notice": outside_notice,
+                    "nearest_facility": best_item["name"],
+                    "nearest_distance_meters": round(best_dist),
+                    "other_options_ranked": [
+                        f"{it['name']}: ~{round(d)}m away ({it.get('floor') or 'LPU Campus'})"
+                        for it, d, _ in scored_alts[:4]
+                    ],
+                    "guidance": (
+                        f"The user asked for another/alternative {alt_kind} (excluding {excluded_name or 'the previous one'}). "
+                        + (f"IMPORTANT: {outside_notice} Include this notice clearly, while still providing the alternatives. " if not on_campus else "")
+                        + f"Recommend {best_item['name']} (~{round(best_dist)}m away) as the closest alternative and list the other options with their locations."
+                    ),
+                }]
+                new_entity = {"name": best_item["name"], "coordinates": best_coords, "category": alt_kind}
+                default_questions = [f"Directions to {best_item['name']}", f"Where is {top_alts[1]['name']}?" if len(top_alts) > 1 else "Where is UniMall?"]
+                return emit_response(context_records, "confident", default_questions, alt_cards, actions, new_entity)
+            else:
+                top_alts = filtered_pool[:3]
+                alt_cards = build_individual_location_cards(top_alts, user_location, default_category=alt_kind)
+                context_records = [{
+                    "alternative_options": [
+                        {"name": it["name"], "location": it.get("floor") or "LPU Campus", "desc": it.get("desc")}
+                        for it in filtered_pool
+                    ],
+                    "guidance": (
+                        f"The user asked for another/alternative {alt_kind} (excluding {excluded_name or 'the previous one'}). "
+                        f"Present these other {alt_kind} options clearly with their campus locations."
+                    ),
+                }]
+                first_alt = top_alts[0]
+                first_coords = first_alt.get("coordinates") or ([first_alt["lat"], first_alt["lng"]] if first_alt.get("lat") and first_alt.get("lng") else None)
+                new_entity = {"name": first_alt["name"], "coordinates": first_coords, "category": alt_kind}
+                default_questions = [f"Where is {it['name']}?" for it in top_alts[:2]]
+                return emit_response(context_records, "confident", default_questions, alt_cards, [], new_entity)
 
     # -----------------------------------------------------------------------
     # 5b. Campus Entity Counting Tool (Accurate Grounded Counts from data.js)
@@ -999,9 +1242,13 @@ def run_campus_agent(
             if is_proximity:
                 # User explicitly asks for nearest/closest facility
                 if user_location and user_location.lat and user_location.lng:
+                    on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                    outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
                     scored_cands = []
                     for c in cands:
                         c_coords = c.get("coordinates") or [c.get("lat"), c.get("lng")]
+                        if not c_coords or c_coords[0] is None or c_coords[1] is None:
+                            continue
                         dist = haversine_distance_m(user_location.lat, user_location.lng, c_coords[0], c_coords[1])
                         scored_cands.append((c, dist, c_coords))
                     scored_cands.sort(key=lambda x: x[1])
@@ -1020,11 +1267,15 @@ def run_campus_agent(
                         subtitle=f"Nearest {facility_kind.title()} (~{round(nearest_dist)}m away)",
                         location=nearest_item.get("floor") or "LPU Campus",
                         hours=nearest_item.get("hours", "Open on Campus Schedule"),
-                        category=nearest_item.get("category", "locations")
+                        category=nearest_item.get("category", "locations"),
+                        coordinates=nearest_coords,
+                        actions=actions,
                     )
                     context_records = [
                         {
                             "user_location_provided": True,
+                            "on_campus": on_campus,
+                            "outside_campus_notice": outside_notice,
                             "nearest_facility": nearest_item["name"],
                             "nearest_distance_meters": round(nearest_dist),
                             "nearest_details": nearest_item.get("desc") or nearest_item.get("floor"),
@@ -1034,7 +1285,8 @@ def run_campus_agent(
                             ],
                             "guidance": (
                                 f"The user asked for the closest/nearest {facility_kind}. "
-                                f"Confirm that based on their current location, {nearest_item['name']} is the nearest "
+                                + (f"IMPORTANT: {outside_notice} Include this notice clearly, while still providing the nearest {facility_kind} below. " if not on_campus else "")
+                                + f"Confirm that based on their current location, {nearest_item['name']} is the nearest "
                                 f"(~{round(nearest_dist)} meters away). Also briefly mention the other available {facility_kind} facilities."
                             )
                         }
@@ -1107,7 +1359,7 @@ def run_campus_agent(
                 loc_card = LocationCard(
                     title=item["name"],
                     subtitle=f"Medical Facility (~{round(dist)}m away)",
-                    location=item.get("floor") or "Block 28 (Room 209), LPU Campus",
+                    location=item.get("floor") or "LPU Campus",
                     hours=item.get("hours", "Open on Campus Schedule"),
                     category="healthcare"
                 )
@@ -1116,7 +1368,7 @@ def run_campus_agent(
                         "facility_name": item["name"],
                         "user_location_provided": True,
                         "distance_meters": round(dist),
-                        "location": item.get("floor") or "Block 28, Room 209",
+                        "location": item.get("floor") or "LPU Campus",
                         "description": item.get("desc"),
                         "facilities": item.get("facilities")
                     }
@@ -1128,11 +1380,11 @@ def run_campus_agent(
                     {
                         "facility_name": item["name"],
                         "user_location_provided": False,
-                        "location": item.get("floor") or "Block 28, Room 209",
+                        "location": item.get("floor") or "LPU Campus",
                         "description": item.get("desc"),
                         "guidance": (
                             f"The user asked for the closest {facility_kind}, but location access is not provided. "
-                            f"State that {item['name']} in {item.get('floor', 'Block 28')} is the campus facility, "
+                            f"State that {item['name']} ({item.get('floor', 'LPU Campus')}) is the campus facility, "
                             f"and note that location access is needed to compute distance."
                         )
                     }
@@ -1141,11 +1393,53 @@ def run_campus_agent(
                 loc_card = LocationCard(
                     title=item["name"],
                     subtitle="Campus Healthcare Facility",
-                    location=item.get("floor") or "Block 28 (Room 209), LPU Campus",
+                    location=item.get("floor") or "LPU Campus",
                     hours=item.get("hours", "Open on Campus Schedule"),
                     category="healthcare"
                 )
                 return emit_response(context_records, "confident", default_questions, loc_card, [], {"name": item["name"], "coordinates": item_coords})
+
+    # Generic proximity query without a specific facility (e.g. "what is near me", "nearby places")
+    if is_proximity and re.search(r"\b(near\s*me|around\s*me|nearby\s*(?:places?|locations?|landmarks?)|nearest\s*(?:place|location|landmark|building))\b", msg_lower):
+        if user_location and user_location.lat and user_location.lng:
+            nearest_list = get_nearest_campus_landmarks(user_location.lat, user_location.lng, dl, limit=3)
+            if nearest_list:
+                nearest_loc, nearest_dist, nearest_coords = nearest_list[0]
+                on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
+                actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=nearest_coords, label=nearest_loc["name"], auto_execute=False))
+                actions.append(MapAction(
+                    action_type="SET_DIRECTIONS",
+                    start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"},
+                    end={"lat": nearest_coords[0], "lng": nearest_coords[1], "label": nearest_loc["name"]},
+                    label=nearest_loc["name"],
+                    auto_execute=False,
+                ))
+                loc_card = LocationCard(
+                    title=nearest_loc["name"],
+                    subtitle=f"Nearest Place (~{round(nearest_dist)}m away)",
+                    location=nearest_loc.get("floor") or "LPU Campus",
+                    hours=nearest_loc.get("hours", "Open during campus hours"),
+                    category=nearest_loc.get("category", "locations"),
+                    coordinates=nearest_coords,
+                    actions=actions,
+                )
+                context_records = [{
+                    "user_location_provided": True,
+                    "on_campus": on_campus,
+                    "outside_campus_notice": outside_notice,
+                    "nearest_facility": nearest_loc["name"],
+                    "nearest_distance_meters": round(nearest_dist),
+                    "nearby_landmarks": [f"{loc['name']} (~{round(d)}m)" for loc, d, _ in nearest_list],
+                    "guidance": (
+                        f"The user asked what is near their location. "
+                        + (f"IMPORTANT: {outside_notice} Include this notice clearly, while still listing the nearest campus place ({nearest_loc['name']}). " if not on_campus else "")
+                        + f"Confirm that {nearest_loc['name']} is closest (~{round(nearest_dist)}m away) and mention: "
+                        + ", ".join(f"{loc['name']} (~{round(d)}m)" for loc, d, _ in nearest_list[1:])
+                    ),
+                }]
+                default_questions = [f"Directions to {nearest_loc['name']}", "Where is the nearest food court?"]
+                return emit_response(context_records, "confident", default_questions, loc_card, actions, {"name": nearest_loc["name"], "coordinates": nearest_coords})
 
     # -----------------------------------------------------------------------
     # 7. Concept Intent (Healthcare, Food, ATMs, Study, Computing)
@@ -1154,7 +1448,9 @@ def run_campus_agent(
     if concept:
         c_id = concept["id"]
         if c_id == "concept_sick":
-            health_coords = [31.25812, 75.706749]
+            health_ent = dl.get_verified_entity("uni-health-center") or {}
+            health_coords = health_ent.get("coordinates") or [31.25812, 75.706749]
+            health_floor = health_ent.get("floor") or "Ground Level"
             actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=health_coords, label="Uni Health Center", auto_execute=False))
             actions.append(MapAction(
                 action_type="SET_DIRECTIONS",
@@ -1166,15 +1462,18 @@ def run_campus_agent(
             loc_card = LocationCard(
                 title="Uni Health Center",
                 subtitle="Healthcare Services",
-                location="Block 28 (Room 209), LPU Campus",
-                hours="Open on Campus Schedule",
-                category="healthcare"
+                location=f"{health_floor}, LPU Campus",
+                hours=health_ent.get("hours") or "Open on Campus Schedule",
+                category="healthcare",
+                coordinates=health_coords,
+                actions=actions,
             )
             is_blood = bool(re.search(r"\bblood\b", msg_lower))
-            desc = "Uni Health Center in Block 28 (Room 209). Provides outpatient doctor consultations, first aid, emergency treatment, and medical assistance."
+            desc = health_ent.get("desc") or "Uni Health Center providing healthcare services on the LPU campus."
+            desc += " Provides outpatient doctor consultations, first aid, emergency treatment, and medical assistance."
             if is_blood:
                 desc += " Note: Campus records do not specify a laboratory blood testing facility on campus."
-            context_records = [{"name": "Uni Health Center", "location": "Block 28, Room 209", "desc": desc}]
+            context_records = [{"name": "Uni Health Center", "location": f"{health_floor}, LPU Campus", "desc": desc}]
             match_quality = "confident"
             default_questions = ["How do I reach the Uni Health Center?", "What are the medical center timings?"]
             new_entity = {"name": "Uni Health Center", "coordinates": health_coords, "category": "healthcare"}
@@ -1182,31 +1481,70 @@ def run_campus_agent(
             return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
         elif c_id == "concept_food":
-            unimall_coords = [31.255736, 75.705318]
-            actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=unimall_coords, label="UniMall", auto_execute=False))
-            actions.append(MapAction(
-                action_type="SET_DIRECTIONS",
-                start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"} if user_location else None,
-                end={"lat": unimall_coords[0], "lng": unimall_coords[1], "label": "UniMall"},
-                label="UniMall",
-                auto_execute=False
-            ))
-            loc_card = LocationCard(
-                title="UniMall",
-                subtitle="Shopping Mall & Food Court",
-                location="Central Campus, LPU",
-                hours="Open on Campus Schedule",
-                category="food"
-            )
-            context_records = [
-                {"name": "UniMall Food Court", "desc": "Central food court, multi-cuisine restaurants, bakeries, and cafes on campus."},
-                {"name": "Basement Tuck Shops", "desc": "Quick snacks and drinks at basement tuck shops in Blocks 26, 27, 28, and 36."}
+            food_courts = [
+                loc for loc in dl.locations
+                if loc.get("category") == "food" or loc.get("type") == "Food Court"
             ]
-            match_quality = "confident"
-            default_questions = ["Where is UniMall located?", "What food options are in UniMall?"]
-            new_entity = {"name": "UniMall", "coordinates": unimall_coords, "category": "food"}
+            if food_courts and user_location and user_location.lat and user_location.lng:
+                on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
+                scored_food = []
+                for fc in food_courts:
+                    fc_coords = fc.get("coordinates") or ([fc["lat"], fc["lng"]] if fc.get("lat") and fc.get("lng") else None)
+                    if not fc_coords:
+                        continue
+                    dist = haversine_distance_m(user_location.lat, user_location.lng, fc_coords[0], fc_coords[1])
+                    scored_food.append((fc, dist, fc_coords))
+                scored_food.sort(key=lambda x: x[1])
+                nearest_fc, nearest_dist, nearest_coords = scored_food[0]
+                actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=nearest_coords, label=nearest_fc["name"], auto_execute=False))
+                actions.append(MapAction(
+                    action_type="SET_DIRECTIONS",
+                    start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"},
+                    end={"lat": nearest_coords[0], "lng": nearest_coords[1], "label": nearest_fc["name"]},
+                    label=nearest_fc["name"],
+                    auto_execute=False,
+                ))
+                loc_card = LocationCard(
+                    title=nearest_fc["name"],
+                    subtitle=f"Nearest Food Court (~{round(nearest_dist)}m away)",
+                    location=nearest_fc.get("floor") or "LPU Campus",
+                    hours=nearest_fc.get("hours", "Open on Campus Schedule"),
+                    category="food",
+                    coordinates=nearest_coords,
+                    actions=actions,
+                )
+                context_records = [{
+                    "user_location_provided": True,
+                    "on_campus": on_campus,
+                    "outside_campus_notice": outside_notice,
+                    "nearest_facility": nearest_fc["name"],
+                    "nearest_distance_meters": round(nearest_dist),
+                    "all_food_courts_ranked": [
+                        f"{fc['name']}: ~{round(d)}m away" for fc, d, _ in scored_food
+                    ],
+                    "guidance": (
+                        f"The user is looking for food/dining. "
+                        + (f"IMPORTANT: {outside_notice} Include this notice clearly, while still recommending the nearest food court. " if not on_campus else "")
+                        + f"Recommend {nearest_fc['name']} (~{round(nearest_dist)}m away) as the nearest food court, and mention that other campus food courts (plus UniMall) are also available if they want another option."
+                    ),
+                }]
+                default_questions = ["Any other food courts nearby?", f"Directions to {nearest_fc['name']}"]
+                new_entity = {"name": nearest_fc["name"], "coordinates": nearest_coords, "category": "food"}
+                return emit_response(context_records, "confident", default_questions, loc_card, actions, new_entity)
 
-            return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
+            # No GPS: show top campus food courts (up to 3 cards) instead of only UniMall
+            top_food = food_courts[:3] if food_courts else []
+            food_cards = build_individual_location_cards(top_food, user_location, default_category="food")
+            context_records = [
+                {"name": fc["name"], "location": fc.get("floor") or "LPU Campus", "desc": fc.get("desc")}
+                for fc in food_courts
+            ] + [{"name": "UniMall Food Court", "desc": "Central shopping mall with multi-cuisine restaurants and cafes."}]
+            default_questions = ["Which is the nearest food court?", "Any other food courts on campus?"]
+            first_fc = top_food[0] if top_food else None
+            first_coords = ([first_fc["lat"], first_fc["lng"]] if first_fc and first_fc.get("lat") else [31.255736, 75.705318])
+            new_entity = {"name": first_fc["name"] if first_fc else "UniMall", "coordinates": first_coords, "category": "food"}
+            return emit_response(context_records, "confident", default_questions, food_cards, [], new_entity)
 
         elif c_id == "concept_career":
             dsr_ent = dl.get_verified_entity("division-of-student-relationship")
@@ -1449,11 +1787,18 @@ def run_campus_agent(
             return emit_response(context_records, match_quality, default_questions, loc_card, actions, new_entity)
 
     # -----------------------------------------------------------------------
-    # 10. Numbered Block / Building Query
+    # 10. Numbered Block / Building Query (including common "block" typos like "black co 26", "blok 26")
     # -----------------------------------------------------------------------
     m_block = re.search(r"\bblock[-_ ]*(\d{1,2})\b", msg_lower)
     if not m_block and msg_lower.strip().isdigit():
         m_block = re.search(r"\b(\d{1,2})\b", msg_lower)
+    if not m_block:
+        from difflib import SequenceMatcher
+        m_num = re.search(r"\b(\d{1,2})\b", msg_lower)
+        if m_num:
+            words_before = re.findall(r"[a-z]+", msg_lower[:m_num.start()])
+            if any(w.startswith("b") and 3 <= len(w) <= 7 and SequenceMatcher(None, w, "block").ratio() >= 0.6 for w in words_before):
+                m_block = m_num
 
     if m_block:
         b_num_str = m_block.group(1)
@@ -1581,6 +1926,54 @@ def run_campus_agent(
             default_questions = ["Where is Shanti Devi Mittal Auditorium?", "Where is Unipolis?"]
             return emit_response(auds, "confident", default_questions, None, [], last_entity, override_suggestions=[a["name"] for a in auds])
 
+        # If matching generic/aggregate group "food-court" / "Food Court", resolve individual food courts (nearest if GPS available)
+        if doc_id in ["food-court", "group::food-court"] or name.lower() in ["food court", "food courts"]:
+            food_courts = [loc for loc in dl.locations if loc.get("category") == "food" or loc.get("type") == "Food Court"]
+            if food_courts and user_location and user_location.lat and user_location.lng:
+                on_campus = is_user_on_campus(user_location.lat, user_location.lng)
+                outside_notice = "" if on_campus else OUTSIDE_CAMPUS_NOTICE
+                scored_food = []
+                for fc in food_courts:
+                    fc_coords = fc.get("coordinates") or ([fc["lat"], fc["lng"]] if fc.get("lat") and fc.get("lng") else None)
+                    if fc_coords:
+                        scored_food.append((fc, haversine_distance_m(user_location.lat, user_location.lng, fc_coords[0], fc_coords[1]), fc_coords))
+                scored_food.sort(key=lambda x: x[1])
+                if scored_food:
+                    nearest_fc, nearest_dist, nearest_coords = scored_food[0]
+                    actions.append(MapAction(action_type="FLY_TO_LOCATION", coordinates=nearest_coords, label=nearest_fc["name"], auto_execute=False))
+                    actions.append(MapAction(
+                        action_type="SET_DIRECTIONS",
+                        start={"lat": user_location.lat, "lng": user_location.lng, "label": "Your Location"},
+                        end={"lat": nearest_coords[0], "lng": nearest_coords[1], "label": nearest_fc["name"]},
+                        label=nearest_fc["name"],
+                        auto_execute=False,
+                    ))
+                    fc_card = LocationCard(
+                        title=nearest_fc["name"],
+                        subtitle=f"Nearest Food Court (~{round(nearest_dist)}m away)",
+                        location=nearest_fc.get("floor") or "LPU Campus",
+                        hours=nearest_fc.get("hours", "Open on Campus Schedule"),
+                        category="food",
+                        coordinates=nearest_coords,
+                        actions=actions,
+                    )
+                    ctx = [{
+                        "user_location_provided": True,
+                        "on_campus": on_campus,
+                        "outside_campus_notice": outside_notice,
+                        "nearest_facility": nearest_fc["name"],
+                        "nearest_distance_meters": round(nearest_dist),
+                        "all_food_courts_ranked": [f"{fc['name']}: ~{round(d)}m away" for fc, d, _ in scored_food],
+                        "guidance": (
+                            (f"IMPORTANT: {outside_notice} Include this notice clearly, while still recommending the nearest food court. " if not on_campus else "")
+                            + f"Recommend {nearest_fc['name']} (~{round(nearest_dist)}m away) as the nearest food court, and mention other food courts are available if they want another option."
+                        ),
+                    }]
+                    return emit_response(ctx, "confident", ["Any other food courts nearby?", f"Directions to {nearest_fc['name']}"], fc_card, actions, {"name": nearest_fc["name"], "coordinates": nearest_coords, "category": "food"})
+            top_food = food_courts[:3]
+            food_cards = build_individual_location_cards(top_food, user_location, default_category="food")
+            return emit_response(food_courts, "confident", ["Which is the nearest food court?", "Any other food courts on campus?"], food_cards, [], last_entity)
+
         # Prepare verified candidate records with explicit IDs for Gemini's intelligent card selection
         context_records = []
         for doc, score in matches:
@@ -1611,7 +2004,23 @@ def run_campus_agent(
         return emit_response(context_records, match_quality, default_questions, None, [], last_entity)
 
     # -----------------------------------------------------------------------
-    # 13. Open Conversational / General / Out-of-Domain Fallback
+    # 13. LLM Query-Rewrite Retry (handles arbitrary typos/Hinglish when Tier 1 & 2 miss)
+    # -----------------------------------------------------------------------
+    if _allow_rewrite and not is_greeting(msg) and not is_filler_or_ack(msg):
+        rewritten = gemini_client.rewrite_campus_query(msg)
+        if rewritten and rewritten.strip().lower() != msg.strip().lower():
+            logger.info(f"[Agent] Rewrote noisy query '{msg}' -> '{rewritten}'")
+            return run_campus_agent(
+                message=rewritten,
+                user_location=user_location,
+                last_entity=last_entity,
+                history=history,
+                stream=stream,
+                _allow_rewrite=False,
+            )
+
+    # -----------------------------------------------------------------------
+    # 14. Open Conversational / General / Out-of-Domain Fallback
     # -----------------------------------------------------------------------
     # Pass directly to Gemini with zero records; Gemini will respond naturally
     # as LPUNavix and clarify or decline off-topic requests.

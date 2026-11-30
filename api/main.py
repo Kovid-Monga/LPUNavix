@@ -69,7 +69,16 @@ app.add_middleware(
 )
 
 # Automatically compress HTML, JS, CSS, GeoJSON responses (70%-80% bandwidth reduction)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# Skip SSE streaming endpoints so chunks flush immediately without buffering.
+class StreamingSafeGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").startswith("/api/agent/chat/stream"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(StreamingSafeGZipMiddleware, minimum_size=1000)
 
 
 @app.middleware("http")

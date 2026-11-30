@@ -30,8 +30,16 @@ class UIController {
       this.isHandlingPopState = true;
       const state = e.state || { type: "map", depth: 0 };
 
-      // 1. Hide route preview if moving to non-route state
-      if (state.type !== "route") {
+      // 1. Hide route preview and reset stops if moving away from route/directions
+      if (state.type !== "route" && state.type !== "directions") {
+        if (window.Directions) {
+          if (typeof window.Directions.resetStops === "function") {
+            window.Directions.resetStops();
+          }
+          window.Directions.hideRoutePreview();
+          if (window.CampusMap) window.CampusMap.clearRoute();
+        }
+      } else if (state.type !== "route") {
         if (window.Directions) {
           window.Directions.hideRoutePreview();
           if (window.CampusMap) window.CampusMap.clearRoute();
@@ -45,10 +53,14 @@ class UIController {
       // 3. Dispatch to target state cleanly
       switch (state.type) {
         case "details":
-          if (state.loc) {
-            this.showLocationDetails(state.loc, true);
-          } else if (state.group) {
-            this.showGroupDetails(state.group, true);
+          if (state.loc || state.locId) {
+            const allLocs = typeof getAllCampusLocations === "function" ? getAllCampusLocations() : (window.CAMPUS_LOCATIONS || []);
+            const loc = state.loc || allLocs.find(l => l.id === state.locId);
+            if (loc) this.showLocationDetails(loc, true);
+          } else if (state.group || state.groupId) {
+            const allGroups = (typeof CAMPUS_GROUPS !== "undefined" && Array.isArray(CAMPUS_GROUPS)) ? CAMPUS_GROUPS : [];
+            const group = state.group || allGroups.find(g => g.id === state.groupId);
+            if (group) this.showGroupDetails(group, true);
           }
           break;
 
@@ -148,6 +160,11 @@ class UIController {
   }
 
   closePanelWithHistory() {
+    if (this.currentActivePanel === "directions-panel" || (window.Directions && window.Directions.currentStops && window.Directions.currentStops.length > 0)) {
+      if (window.Directions && typeof window.Directions.resetStops === "function") {
+        window.Directions.resetStops();
+      }
+    }
     if (history.state && history.state.depth > 0) {
       try {
         history.back();
@@ -156,6 +173,9 @@ class UIController {
     }
     this.closeLeftPanels();
     if (window.Directions) {
+      if (typeof window.Directions.resetStops === "function") {
+        window.Directions.resetStops();
+      }
       window.Directions.hideRoutePreview();
       if (window.CampusMap) window.CampusMap.clearRoute();
     }
@@ -330,6 +350,9 @@ class UIController {
       }
       this.closeLeftPanels();
       if (window.Directions) {
+        if (typeof window.Directions.resetStops === "function") {
+          window.Directions.resetStops();
+        }
         window.Directions.hideRoutePreview();
         if (window.CampusMap) window.CampusMap.clearRoute();
       }
@@ -337,6 +360,16 @@ class UIController {
         window.CampusMap.renderLocationMarkers("all");
       }
       return;
+    }
+
+    if (viewName !== "directions") {
+      if (window.Directions) {
+        if (typeof window.Directions.resetStops === "function") {
+          window.Directions.resetStops();
+        }
+        window.Directions.hideRoutePreview();
+        if (window.CampusMap) window.CampusMap.clearRoute();
+      }
     }
 
     if (viewName === "directions") {
@@ -349,6 +382,9 @@ class UIController {
         if (destInput) destInput.value = customDest;
         this.closeLeftPanels(true);
         if (window.Directions) {
+          if (typeof window.Directions.resetStops === "function") {
+            window.Directions.resetStops();
+          }
           window.Directions.showDirections(o, customDest);
         }
       } else {
@@ -664,12 +700,90 @@ class UIController {
     this.showGroupDetails(group);
   }
 
+  getGroupMembers(group) {
+    if (!group) return [];
+    const allLocations = (typeof getAllCampusLocations === "function") ? getAllCampusLocations() : (window.CAMPUS_LOCATIONS || []);
+    const memberIds = [
+      ...(Array.isArray(group.blocks) ? group.blocks : []),
+      ...(Array.isArray(group.shops) ? group.shops : []),
+      ...(Array.isArray(group.locations) ? group.locations : []),
+      ...(Array.isArray(group.members) ? group.members : [])
+    ];
+
+    const resolved = [];
+    const seenIds = new Set();
+
+    for (const mid of memberIds) {
+      if (!mid) continue;
+      // 1. Exact ID
+      let loc = allLocations.find(l => l.id === mid);
+      // 2. Prefix / normalized ID (e.g., 'block-1-fashion-design' -> 'block-1')
+      if (!loc) {
+        loc = allLocations.find(l => l.groupId === group.id && (mid.startsWith(l.id) || l.id.startsWith(mid)));
+      }
+      if (!loc) {
+        const simplified = String(mid).replace(/-[a-z0-9]+$/i, '');
+        loc = allLocations.find(l => l.id === simplified);
+      }
+      if (loc && !seenIds.has(loc.id)) {
+        seenIds.add(loc.id);
+        resolved.push(loc);
+      }
+    }
+
+    // If no member arrays were defined or matched, check for locations with matching groupId (excluding individual staff)
+    if (memberIds.length === 0) {
+      allLocations.filter(l => l.groupId === group.id && !l.uid).forEach(loc => {
+        if (!seenIds.has(loc.id)) {
+          seenIds.add(loc.id);
+          resolved.push(loc);
+        }
+      });
+    }
+
+    return resolved;
+  }
+
   /* ==========================================================================
      Group / Department Details Modal (Panel 5)
      ========================================================================== */
   showGroupDetails(group, skipHistory = false) {
     const detailsPanel = document.getElementById("details-panel");
-    if (!detailsPanel) return;
+    if (!detailsPanel || !group) return;
+
+    // Clear individual location state
+    this.currentLocationData = null;
+    this.currentGroupData = group;
+
+    // Clear any previous individual location marker selection and revealed markers from map
+    if (window.CampusMap && typeof window.CampusMap.clearRevealedLocations === "function") {
+      window.CampusMap.clearRevealedLocations();
+    }
+
+    // Derive count and list from group's actual member data in campus dataset
+    const childLocations = this.getGroupMembers(group);
+    const memberCount = childLocations.length;
+    const memberLabel = memberCount === 1 ? "Location" : "Locations";
+
+    // --- 1. Minimized Card Population ---
+    const minTitle = document.getElementById("loc-min-title");
+    if (minTitle) minTitle.textContent = group.name;
+
+    const minSub = document.getElementById("loc-min-subtitle");
+    if (minSub) minSub.textContent = `${group.type || "Campus Group"} • ${memberCount} ${memberLabel}`;
+
+    const minFacilities = document.getElementById("loc-min-facilities-summary");
+    if (minFacilities) {
+      if (memberCount > 0) {
+        minFacilities.textContent = `Includes ${childLocations.slice(0, 3).map(l => l.name).join(", ")}${memberCount > 3 ? `, +${memberCount - 3} more` : ""}`;
+      } else {
+        minFacilities.textContent = group.desc || "No member locations found";
+      }
+    }
+
+    // --- 2. Expanded Card Population ---
+    const expSubtitle = detailsPanel.querySelector(".loc-exp-subtitle");
+    if (expSubtitle) expSubtitle.textContent = `${group.type || "Campus Group"} • Campus Information`;
 
     const heroImg = document.getElementById("detail-hero-img");
     if (heroImg) heroImg.src = group.image || "https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=600";
@@ -678,55 +792,129 @@ class UIController {
     if (titleEl) titleEl.textContent = group.name;
 
     const floorEl = document.getElementById("detail-floor");
-    if (floorEl) floorEl.textContent = group.type || "Department Zone";
+    if (floorEl) floorEl.textContent = `${group.type || "Campus Zone"} • ${memberCount} ${memberLabel}`;
 
-    // Members list (Blocks or Outlets)
-    const childLocations = (group.blocks || []).map(bId =>
-      getAllCampusLocations().find(l => l.id === bId)
-    ).filter(Boolean);
+    // Hide facilities chips section and clear stale chips from previous location
+    const facSection = document.getElementById("loc-facilities-section");
+    if (facSection) facSection.style.display = "none";
+    const chipsContainer = document.getElementById("detail-facilities-chips");
+    if (chipsContainer) chipsContainer.innerHTML = "";
 
-    let childMembersHtml = "";
-    if (childLocations.length > 0) {
-      childMembersHtml = `
-        <div style="margin-top:10px;">
-          <div style="font-weight:800;font-size:12px;color:var(--text-primary);margin-bottom:6px;">Locations Inside this Zone:</div>
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            ${childLocations.map(loc => `
-              <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--bg-pill);border-radius:var(--radius-md);cursor:pointer;" onclick="window.UIController.showLocationDetails(getAllCampusLocations().find(l=>l.id==='${loc.id}'))">
-                <div>
-                  <div style="font-weight:700;font-size:13px;color:var(--text-primary);">${loc.name}</div>
-                  <div style="font-size:11px;color:var(--text-muted);">${loc.floor || ""}</div>
-                </div>
-                <button class="preset-pill-btn" style="font-size:10px;">View</button>
-              </div>
-            `).join("")}
-          </div>
-        </div>
-      `;
+    // Clear stale personnel block
+    const personnelBlock = document.getElementById("detail-personnel-block");
+    if (personnelBlock) {
+      personnelBlock.innerHTML = "";
+      personnelBlock.style.display = "none";
     }
 
-    const descEl = document.getElementById("detail-desc");
-    if (descEl) descEl.innerHTML = `${group.desc || ""}${childMembersHtml}`;
-
+    // Meta rows
     const hoursEl = document.getElementById("detail-hours");
     if (hoursEl) hoursEl.textContent = "Open on Campus Schedule";
 
     const phoneEl = document.getElementById("detail-phone");
     if (phoneEl) phoneEl.textContent = "University Helpdesk";
 
-    const getDirectionsBtn = document.getElementById("detail-get-directions-btn");
-    if (getDirectionsBtn) {
-      getDirectionsBtn.onclick = () => {
-        const originVal = document.getElementById("direction-origin-input")?.value || "Your Current Location";
-        this.switchView("directions", originVal, group.name);
-      };
+    // Description
+    const descEl = document.getElementById("detail-desc");
+    if (descEl) {
+      if (group.desc) {
+        descEl.textContent = group.desc;
+        descEl.style.display = "block";
+      } else {
+        descEl.style.display = "none";
+        descEl.textContent = "";
+      }
     }
+
+    // Group members list / empty state
+    const membersEl = document.getElementById("detail-group-members");
+    if (membersEl) {
+      membersEl.style.display = "block";
+      if (memberCount > 0) {
+        membersEl.innerHTML = `
+          <div class="loc-group-members-header">Locations in this Zone (${memberCount}):</div>
+          <div class="loc-group-members-list">
+            ${childLocations.map(loc => `
+              <div class="loc-group-member-item" onclick="window.UIController.selectSearchResult('${loc.id}')">
+                <div>
+                  <div class="loc-group-member-name">${loc.name}</div>
+                  <div class="loc-group-member-sub">${loc.floor || loc.type || ""}</div>
+                </div>
+                <button class="preset-pill-btn" style="font-size:10px;" type="button">View</button>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      } else {
+        membersEl.innerHTML = `
+          <div class="loc-group-members-header">Locations in this Zone (0):</div>
+          <div class="loc-group-empty-state">No locations found in this ${group.type ? group.type.toLowerCase() : "zone"}.</div>
+        `;
+      }
+    }
+
+    // --- 3. Wire Interactive Action Buttons ---
+    const handleDirections = (e) => {
+      if (e) e.preventDefault();
+      this.closeLocationDetails();
+      const originVal = document.getElementById("direction-origin-input")?.value || "Your Current Location";
+      if (window.Directions && typeof window.Directions.showDirections === "function") {
+        if (typeof window.Directions.resetStops === "function") {
+          window.Directions.resetStops();
+        }
+        window.Directions.showDirections(originVal, group.name);
+      } else {
+        this.switchView("directions", originVal, group.name);
+      }
+    };
+
+    const handleShare = (e) => {
+      if (e) e.preventDefault();
+      this.openShareModal(group);
+    };
+
+    const handleAddToRoute = (e) => {
+      if (e) e.preventDefault();
+      if (window.Directions && typeof window.Directions.openDirectionsWithStop === "function") {
+        window.Directions.openDirectionsWithStop("Your location", group.name, "");
+      }
+    };
+
+    const minDirBtn = document.getElementById("loc-min-directions-btn");
+    const expDirBtn = document.getElementById("detail-get-directions-btn");
+    if (minDirBtn) minDirBtn.onclick = handleDirections;
+    if (expDirBtn) expDirBtn.onclick = handleDirections;
+
+    const minShareBtn = document.getElementById("loc-min-share-btn");
+    const expShareBtn = document.getElementById("detail-share-btn");
+    if (minShareBtn) minShareBtn.onclick = handleShare;
+    if (expShareBtn) expShareBtn.onclick = handleShare;
+
+    const addToRouteBtn = document.getElementById("detail-add-route-btn");
+    if (addToRouteBtn) addToRouteBtn.onclick = handleAddToRoute;
+
+    const expandBtn = document.getElementById("loc-min-expand-btn");
+    const clickExpand = document.getElementById("loc-min-click-expand");
+    if (expandBtn) expandBtn.onclick = () => this.expandLocationDetails();
+    if (clickExpand) clickExpand.onclick = () => this.expandLocationDetails();
+
+    const closeBtn = document.getElementById("loc-exp-close-btn");
+    if (closeBtn) closeBtn.onclick = () => this.closeLocationDetails();
+
+    // Attach gestures to drag handle
+    this.setupSlideGestures(detailsPanel);
+
+    // --- 4. Apply Initial State ---
+    detailsPanel.style.opacity = "1";
+    detailsPanel.style.pointerEvents = "auto";
+    detailsPanel.classList.add("active");
+    this.currentActivePanel = "details-panel";
+
+    this.expandLocationDetails();
 
     if (!skipHistory) {
       this.setNavState("details", { group: group, groupId: group.id });
     }
-
-    this.openLeftPanel("details-panel", { group }, true);
 
     if (!skipHistory && window.CampusMap && group.centerCoords) {
       window.CampusMap.flyToLocation(group.centerCoords[0], group.centerCoords[1], 16.5);
@@ -739,8 +927,23 @@ class UIController {
   showLocationDetails(loc, skipHistory = false, initialMode = "minimized") {
     if (!loc) return;
     this.currentLocationData = loc;
+    this.currentGroupData = null;
     const detailsPanel = document.getElementById("details-panel");
     if (!detailsPanel) return;
+
+    // Reset group-specific elements if they were visible
+    const groupMembersSection = document.getElementById("detail-group-members");
+    if (groupMembersSection) {
+      groupMembersSection.style.display = "none";
+      groupMembersSection.innerHTML = "";
+    }
+    const facilitiesSection = document.getElementById("loc-facilities-section");
+    if (facilitiesSection) {
+      facilitiesSection.style.display = "block";
+    }
+
+    const expSubtitle = detailsPanel.querySelector(".loc-exp-subtitle");
+    if (expSubtitle) expSubtitle.textContent = "Campus Information";
 
     // --- 1. Minimized View Population ---
     const minTitle = document.getElementById("loc-min-title");
@@ -806,7 +1009,15 @@ class UIController {
     }
 
     const descEl = document.getElementById("detail-desc");
-    if (descEl) descEl.textContent = loc.desc || "";
+    if (descEl) {
+      if (loc.desc) {
+        descEl.textContent = loc.desc;
+        descEl.style.display = "block";
+      } else {
+        descEl.textContent = "";
+        descEl.style.display = "none";
+      }
+    }
 
     const hoursEl = document.getElementById("detail-hours");
     if (hoursEl) hoursEl.textContent = loc.hours || "8:00 AM – 5:30 PM";
@@ -819,6 +1030,9 @@ class UIController {
       if (e) e.preventDefault();
       this.closeLocationDetails();
       if (window.Directions && typeof window.Directions.showDirections === "function") {
+        if (typeof window.Directions.resetStops === "function") {
+          window.Directions.resetStops();
+        }
         window.Directions.showDirections("Your location", loc.name);
       } else {
         this.switchView("directions", "Your location", loc.name);
@@ -991,6 +1205,18 @@ class UIController {
   }
 
   closeLocationDetails() {
+    this.currentLocationData = null;
+    this.currentGroupData = null;
+    const groupMembersSection = document.getElementById("detail-group-members");
+    if (groupMembersSection) {
+      groupMembersSection.style.display = "none";
+      groupMembersSection.innerHTML = "";
+    }
+    const descEl = document.getElementById("detail-desc");
+    if (descEl) {
+      descEl.textContent = "";
+      descEl.style.display = "none";
+    }
     const detailsPanel = document.getElementById("details-panel");
     if (detailsPanel) {
       detailsPanel.style.transition = "transform 0.32s cubic-bezier(0.32, 0, 0.67, 0)";
@@ -1148,7 +1374,7 @@ class UIController {
   }
 
   openShareModal(loc) {
-    if (!loc) loc = this.currentLocationData;
+    if (!loc) loc = this.currentLocationData || this.currentGroupData;
     if (!loc) return;
     const overlay = document.getElementById("share-modal-overlay");
     if (!overlay) return;
@@ -1283,7 +1509,11 @@ class UIController {
           window.Directions.renderStopInputs();
         }
       } else {
-        window.Directions.currentStops = [];
+        if (typeof window.Directions.resetStops === "function") {
+          window.Directions.resetStops();
+        } else {
+          window.Directions.currentStops = [];
+        }
       }
       window.Directions.showDirections(origin, destName);
     } else {

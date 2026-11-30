@@ -1,1 +1,30 @@
-[]
+[
+  {
+    "id": "blk_4689a04bdcd4",
+    "name": "Campus Footpath",
+    "type": "segment",
+    "refId": "31.252094,75.701519__31.252096,75.701936",
+    "wayId": "1550425049",
+    "coords": [
+      [
+        31.252096,
+        75.701936
+      ],
+      [
+        31.252094,
+        75.701519
+      ]
+    ],
+    "markerCoord": [
+      31.25209522903682,
+      75.70177525417634
+    ],
+    "reason": "Footpath maintenance / Repair",
+    "modes": [
+      "walking"
+    ],
+    "createdAt": "2026-11-30T18:14:29.308013+00:00",
+    "expiresAt": null,
+    "createdBy": "kovid"
+  }
+]

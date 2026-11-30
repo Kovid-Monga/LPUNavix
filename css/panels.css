@@ -1026,6 +1026,73 @@
   font-weight: 700;
 }
 
+/* Group / Department Details & Member List */
+.loc-detail-desc {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--text-secondary, #475569);
+  line-height: 1.5;
+}
+
+.loc-group-members-container {
+  margin-top: 14px;
+}
+
+.loc-group-members-header {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.loc-group-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.loc-group-member-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background: var(--bg-pill, #f1f5f9);
+  border: 1px solid var(--border-light, #e2e8f0);
+  border-radius: var(--radius-md, 12px);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.loc-group-member-item:hover {
+  background: var(--bg-hover, #e2e8f0);
+  transform: translateY(-1px);
+}
+
+.loc-group-member-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text-primary, #0f172a);
+}
+
+.loc-group-member-sub {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  margin-top: 2px;
+}
+
+.loc-group-empty-state {
+  padding: 16px 12px;
+  text-align: center;
+  color: var(--text-muted, #64748b);
+  font-size: 13px;
+  background: var(--bg-pill, #f1f5f9);
+  border: 1px dashed var(--border-light, #e2e8f0);
+  border-radius: var(--radius-md, 12px);
+  margin-top: 6px;
+}
+
 /* ==========================================================================
    Share Location Modal
    ========================================================================== */
@@ -1275,6 +1342,29 @@
   background: #22396f;
   border-color: rgba(34, 57, 111, 0.8);
   color: #fcf1d0;
+}
+
+[data-theme="dark"] .loc-group-member-item {
+  background: #142858;
+  border-color: #22396f;
+}
+
+[data-theme="dark"] .loc-group-member-item:hover {
+  background: #1c3570;
+}
+
+[data-theme="dark"] .loc-group-member-name {
+  color: #fcf1d0;
+}
+
+[data-theme="dark"] .loc-group-member-sub {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .loc-group-empty-state {
+  background: #142858;
+  border-color: #22396f;
+  color: #94a3b8;
 }
 
 [data-theme="dark"] .loc-details-meta {

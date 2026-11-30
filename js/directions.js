@@ -838,6 +838,14 @@ class DirectionsController {
     );
     if (exact) return { lat: exact.lat, lon: exact.lng, display: exact.name };
 
+    // Partial / Tag Match (checked before generic block-number extraction so "34 Food Court" never resolves to Block 34)
+    const partial = allLocs.find(l =>
+      l.name.toLowerCase().includes(cleanName) ||
+      l.id.toLowerCase().includes(cleanName) ||
+      (l.tags && l.tags.some(t => t.toLowerCase().includes(cleanName)))
+    );
+    if (partial) return { lat: partial.lat, lon: partial.lng, display: partial.name };
+
     // Number extraction match (e.g. "25", "34", "31", "block 25")
     const numMatch = cleanName.match(/\b(\d{1,2})\b/);
     if (numMatch) {
@@ -851,14 +859,6 @@ class DirectionsController {
       );
       if (blockMatch) return { lat: blockMatch.lat, lon: blockMatch.lng, display: blockMatch.name };
     }
-
-    // Partial / Tag Match
-    const partial = allLocs.find(l =>
-      l.name.toLowerCase().includes(cleanName) ||
-      l.id.toLowerCase().includes(cleanName) ||
-      (l.tags && l.tags.some(t => t.toLowerCase().includes(cleanName)))
-    );
-    if (partial) return { lat: partial.lat, lon: partial.lng, display: partial.name };
 
     // 3. Search Campus Groups
     if (typeof CAMPUS_GROUPS !== "undefined" && Array.isArray(CAMPUS_GROUPS)) {
@@ -2070,18 +2070,19 @@ class DirectionsController {
     }
   }
 
+  resetStops() {
+    this.currentStops = [];
+    this.renderStopInputs();
+    const alertEl = document.getElementById("gmaps-add-stop-cloud-alert");
+    if (alertEl) alertEl.style.display = "none";
+  }
+
   closeRouteAndReset() {
     clearTimeout(this.debounceTimer);
     clearTimeout(this.cloudAlertTimer);
     this.currentMode = "walking";
     this.currentRouteData = null;
-    this.currentStops = [];
-
-    const container = document.getElementById("gmaps-topbar-stops-container");
-    if (container) container.innerHTML = "";
-
-    const alertEl = document.getElementById("gmaps-add-stop-cloud-alert");
-    if (alertEl) alertEl.style.display = "none";
+    this.resetStops();
 
     // 1. Remove highlighted route polyline, waypoints, and ETA badge from map
     if (window.CampusMap) {
@@ -2102,6 +2103,7 @@ class DirectionsController {
   }
 
   exitDirections() {
+    this.resetStops();
     if (history.state && history.state.depth > 0) {
       try {
         history.back();

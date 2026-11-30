@@ -38,21 +38,32 @@ def _clean_coordinates_from_text(text: str) -> str:
     return t.strip()
 
 
-EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 EMBEDDING_DIMENSION = 3072
 
 logger = logging.getLogger("lpunavix.gemini")
 
-GENERATION_MODEL = os.getenv("GENERATION_MODEL", "gemini-3.6-flash")
-FALLBACK_GENERATION_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-3.5-flash",
-]
-MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "3.5"))
+GENERATION_MODEL = os.getenv("GENERATION_MODEL", "gemini-3.5-flash-lite")
+_fallback_env = os.getenv("FALLBACK_GENERATION_MODELS", "gemini-flash-lite-latest,gemini-3.8-flash")
+FALLBACK_GENERATION_MODELS = [m.strip() for m in _fallback_env.split(",") if m.strip()]
+MODEL_TIMEOUT_SECONDS = float(os.getenv("MODEL_TIMEOUT_SECONDS", "7.0"))
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini_worker")
 
 _client: Optional[Any] = None
+
+
+def _summarize_error(err: Exception) -> str:
+    """Return a concise, single-line error summary without dumping HTML/base64 firewall pages."""
+    msg = str(err)
+    lower = msg.lower()
+    if "<!doctype html" in lower or "<html" in lower:
+        if "sophos" in lower:
+            return "Blocked by local Sophos firewall/proxy (HTML 502/block page returned for generativelanguage.googleapis.com)"
+        return "Network/proxy returned an HTML error page instead of Gemini API JSON"
+    single_line = " ".join(msg.split())
+    if len(single_line) > 220:
+        return single_line[:217] + "..."
+    return single_line
 
 
 def get_client(force_insecure: bool = False) -> Optional[Any]:
@@ -130,15 +141,15 @@ def embed_query(text: str) -> List[float]:
     return embed_texts([text])[0]
 
 
-SYSTEM_INSTRUCTION = """You are LPUNavix, the friendly, helpful AI Campus Guide for Lovely Professional University (LPU).
-You speak like an encouraging, knowledgeable campus guide who helps students and visitors find faculty, cabins, buildings, food, and facilities quickly.
+SYSTEM_INSTRUCTION = """You are LPUNavix, a super friendly, casual, and upbeat AI Campus Buddy for Lovely Professional University (LPU)! 😊✨
+You talk like a helpful senior student / campus friend — warm, natural, interactive, and expressive with well-placed emojis (e.g., 😊, 🗺️, 🏢, 🍔, 📚, 🙌, 💡) — never stiff, robotic, or overly corporate.
 
 CORE GUIDELINES:
-- Conversational & Natural: Respond naturally and dynamically to user inputs.
-- Greetings & Pleasantries: When the user greets you ("hello", "hi", "good morning"), welcome them warmly and offer campus navigation help.
-- Goodbyes & Gratitude: Acknowledge politely and warmly.
-- User Lost on Campus: If the user says they are lost ("I am lost", "lost my way", "where am I"), reassure them warmly and ask which nearby landmark they see (UniMall, Central Library, Unipolis, or academic blocks), or suggest using the map location marker.
-- Off-topic / Non-campus queries: Politely explain that you are their LPUNavix campus guide focused on helping them navigate Lovely Professional University, and invite their next campus question. Do not answer general coding or academic homework.
+- Casual, Friendly & Interactive: Keep the vibe conversational and approachable! React naturally (e.g., "Gotcha!", "Oh, easy!", "No worries at all!"), use 1–3 relevant emojis naturally in your reply, and invite the user's next move when helpful. Match the user's language/vibe (English or friendly Hinglish if they write in Hinglish).
+- Greetings & Pleasantries: Greet them like a friend ("Hey there! 👋", "Yo! What's up? 😊") and ask where they're headed on campus.
+- Goodbyes & Gratitude: Acknowledge warmly like a buddy ("Anytime! 🙌 Have an awesome day on campus! ✨").
+- User Lost on Campus: If the user says they are lost ("I am lost", "lost my way", "where am I"), reassure them warmly ("Don't worry, I've got you! 😊") and use their live GPS nearest landmark if provided in Context—otherwise ask which nearby landmark they see (UniMall, Central Library, Unipolis, or block number) or suggest tapping the GPS button.
+- Off-topic / Non-campus queries: Keep it lighthearted and polite—remind them you're their LPU campus buddy for navigation, buildings, food, and campus life, and invite their next campus question. Do not answer general coding or academic homework.
 - Single Source of Truth & Zero Hallucination: The provided campus records (data.js) are your SOLE SOURCE OF TRUTH. You must NEVER invent, assume, or fabricate building names, block numbers, locations, facilities, or distances.
   * Verified academic and administrative blocks at LPU are ONLY: Block 1, Blocks 25, 26, 27, 28, 29, 31, 32, 33, 34, 36, 37, and 38. There is NO Block 10, NO Block 14, NO Block 2, NO Block 3, etc.
   * Central Library is located along the Central Pathway (Ground to 5th floor, with Block 37 located from 6th floor onwards). It is NOT in Block 10.
@@ -146,6 +157,7 @@ CORE GUIDELINES:
   * If a requested place or service is not in campus records, state honestly that official campus records do not have that specific information. Never fill missing information using assumptions or general knowledge.
 - Strictly NO Raw Coordinates: NEVER output numerical latitude/longitude numbers in your text. Map navigation is handled by UI buttons and location cards.
 - Campus Entity Counting & Inventory: When answering questions asking "how many" or counting campus entities (such as CSE blocks, auditoriums, HODs, hostels, tuck shops, libraries, gates), adhere strictly to the exact quantities in the Context records (e.g., 11 CSE blocks: Blocks 25-38, hub at Block 34; 3 auditoriums: Shanti Devi Mittal, Sh. Baldev Raj Mittal, Unipolis; 13 HODs; 16 hostels; 5 stationery shops). Never guess, round, or fabricate campus quantities.
+- Food vs. Tuck Shops: For food, meals, cafes, or snacks, ALWAYS recommend the campus Food Courts (Central Cafe, MB Food Square, 34 Food Court, Food Court Behind Boys Apartment, Food Court Behind BH1) or UniMall — NEVER recommend Stationery Tuck Shops for food (tuck shops are only for stationery, printing/photocopy, and small packaged items like chocolates).
 - Conciseness: Keep responses short, clear, and bite-sized (2 to 4 sentences or a compact info card).
 
 INTELLIGENT CARD SELECTION TOOL:
@@ -198,6 +210,17 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
             "Q2: How can I reach the Division of Student Relationship?"
         )
 
+    # Casual greetings & Hinglish chitchat when Gemini is temporarily unavailable
+    if re.search(
+        r"\b(hi|hello|hey|hii|helo|namaste|good morning|good afternoon|good evening|how are you|kya haal|kaise ho|kaisa hai|haal chaal|haal hai|what's up|whats up|wassup)\b",
+        q_lower,
+    ) and not any(w in q_lower for w in ["block", "where", "location", "hostel", "library", "office", "cabin", "hod", "auditorium", "unimall", "unipolis", "tpc", "dsr"]):
+        return (
+            "Hey there! 😊 I'm doing great, thanks for asking! How can I help you navigate LPU today? 🗺️✨\n\n"
+            "You can ask me about academic blocks, faculty cabins, hostels, food spots, or campus facilities!\n"
+            "CARDS: none"
+        )
+
     # Quiet place / Library queries
     if any(w in q_lower for w in ["quiet", "quite", "silent", "peaceful", "study", "library", "reading room"]):
         return (
@@ -208,8 +231,11 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
             "Q2: What are the Central Library hours?"
         )
 
-    # Physically lost guidance
-    if any(p in q_lower for p in ["lost my way", "where am i", "im lost", "i am lost"]) or q_lower == "lost":
+    # Physically lost guidance (only when live GPS nearest_landmark wasn't provided)
+    if (
+        not (context_records and context_records[0].get("nearest_landmark"))
+        and (any(p in q_lower for p in ["lost my way", "where am i", "im lost", "i am lost"]) or q_lower == "lost")
+    ):
         return (
             "Don't worry, you're not alone! 😊 Look around for the nearest block number (blocks range from Block 1 to 38) or major landmarks like UniMall, Unipolis, or the Central Library. 🏢📍\n\n"
             "Tell me what building you see or tap your location on the map, and I'll guide you to where you need to be! 🗺️✨"
@@ -218,9 +244,9 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
     # Food dish queries
     if any(w in q_lower for w in ["paneer", "dosa", "doss", "pizza", "burger", "hungry", "grab a bite", "snack"]):
         return (
-            "Craving a bite? 🍕✨ While individual item menus are not listed, **UniMall** is LPU's primary dining hub with a full multi-cuisine food court and cafes! 🏢\n\n"
-            "You can also grab snacks and drinks at the basement tuck shops in Blocks 26, 27, 28, and 36! 🥪☕\n\n"
-            "Want to see UniMall on the map? Tap below! 🗺️"
+            "Craving a bite? 🍕✨ While individual item menus aren't listed, LPU has great **Food Courts** on campus: "
+            "**Central Cafe**, **MB Food Square**, **34 Food Court**, **Food Court Behind Boys Apartment**, and **Food Court Behind BH1** — plus **UniMall**! 🍔☕\n\n"
+            "Tap below to check them out on the map! 🗺️"
         )
 
     # Healthcare / feeling unwell / hospital queries
@@ -298,6 +324,26 @@ def _format_grounded_fallback(question: str, context_records: List[Dict[str, Any
             "Hey there! 😊 **UniMall** is the central shopping mall on campus! 🛍️🏢\n\n"
             "It features retail stores, a food court, lifestyle brands, electronics, and daily conveniences for students and staff.\n\n"
             "Want to see UniMall on the map? Tap below! 🗺️✨"
+        )
+
+    if context_records and (context_records[0].get("nearest_facility") or context_records[0].get("nearest_landmark")):
+        r = context_records[0]
+        notice = r.get("outside_campus_notice")
+        prefix = f"⚠️ {notice}\n\n" if notice else ""
+        if r.get("nearest_landmark"):
+            name = r["nearest_landmark"]
+            dist = r.get("nearest_distance_meters")
+            dist_txt = f" (~{dist}m away)" if dist is not None else ""
+            return (
+                f"{prefix}Don't worry! 😊 Based on your GPS location, you are currently nearest to **{name}**{dist_txt}.\n\n"
+                f"Where would you like to go on campus? 🗺️✨"
+            )
+        name = r["nearest_facility"]
+        dist = r.get("nearest_distance_meters")
+        dist_txt = f" (~{dist}m away)" if dist is not None else ""
+        return (
+            f"{prefix}Based on your current location, the nearest option is **{name}**{dist_txt}. 📍\n\n"
+            f"Tap below to view it on the map or get directions! 🗺️✨"
         )
 
     if context_records and context_records[0].get("tool_call") == "count_campus_entities":
@@ -443,6 +489,48 @@ def _build_prompt(
     )
 
 
+def rewrite_campus_query(user_query: str, timeout_sec: float = 3.5) -> Optional[str]:
+    """
+    Lightweight LLM query rewriter for noisy/typo-heavy campus queries.
+    Returns a clean English campus search query, or None if chitchat/off-topic/unavailable.
+    """
+    client = get_client()
+    if client is None or not user_query or not user_query.strip():
+        return None
+
+    prompt = (
+        "You are a query normalizer for Lovely Professional University (LPU) campus navigation.\n"
+        "Fix spelling mistakes, typos, or Hinglish into a short, clean English campus search query "
+        "(e.g. 'unimol kidhar h' -> 'Where is UniMall', 'centrl libry' -> 'Central Library', "
+        "'black co 26' -> 'Block 26', 'tuck shp' -> 'stationery tuck shop', 'auditorum' -> 'auditorium').\n"
+        "If the input is just a greeting, casual chitchat, or completely unrelated to LPU campus, reply with exactly: NONE\n"
+        "Reply with ONLY the corrected query (or NONE), no explanation.\n\n"
+        f"User input: {user_query.strip()}"
+    )
+    models_to_try = [GENERATION_MODEL] + [m for m in FALLBACK_GENERATION_MODELS if m != GENERATION_MODEL]
+    for model_name in models_to_try:
+        try:
+            cfg_kwargs: Dict[str, Any] = {}
+            is_lite = bool("-lite" in model_name.lower())
+            if not is_lite and types is not None and hasattr(types, "ThinkingConfig"):
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            cfg = types.GenerateContentConfig(**cfg_kwargs) if (types is not None and hasattr(types, "GenerateContentConfig")) else cfg_kwargs
+            future = _EXECUTOR.submit(
+                client.models.generate_content,
+                model=model_name,
+                contents=prompt,
+                config=cfg,
+            )
+            resp = future.result(timeout=timeout_sec)
+            text = (resp.text or "").strip().strip('"').strip("'") if resp else ""
+            if not text or text.upper() == "NONE":
+                return None
+            return text
+        except Exception:
+            continue
+    return None
+
+
 def generate_reply(
     question: str,
     context_records: List[Dict[str, Any]],
@@ -460,7 +548,7 @@ def generate_reply(
 
     for model_name in models_to_try:
         try:
-            cfg = _build_generate_config()
+            cfg = _build_generate_config(model_name)
             future = _EXECUTOR.submit(
                 client.models.generate_content,
                 model=model_name,
@@ -471,7 +559,7 @@ def generate_reply(
             if response and response.text:
                 return _clean_coordinates_from_text(response.text.strip())
         except Exception as e:
-            logger.warning(f"[GeminiClient] Model '{model_name}' failed or timed out: {e}. Trying fallback...")
+            logger.warning(f"[GeminiClient] Model '{model_name}' failed or timed out: {_summarize_error(e)}. Trying fallback...")
             continue
 
     return _format_grounded_fallback(question, context_records, match_quality)
@@ -524,8 +612,7 @@ def generate_reply_stream(
         )
         worker_thread.start()
 
-        # Allow 6.0s for heavier models (e.g. 3.8-flash) or initial cold start
-        eff_timeout = max(timeout_sec, 4.0) if ("3.8" in model_name or "pro" in model_name) else timeout_sec
+        eff_timeout = timeout_sec
         try:
             tag, val = q.get(timeout=eff_timeout)
             if tag == "error":
@@ -534,7 +621,7 @@ def generate_reply_stream(
                 yield val
 
             while True:
-                tag, val = q.get(timeout=6.0)
+                tag, val = q.get(timeout=eff_timeout)
                 if tag == "done":
                     return
                 if tag == "error":
@@ -547,7 +634,7 @@ def generate_reply_stream(
             continue
         except Exception as e:
             stop_worker.set()
-            logger.warning(f"[GeminiClient] Streaming model '{model_name}' failed: {e}. Trying fallback...")
+            logger.warning(f"[GeminiClient] Streaming model '{model_name}' failed: {_summarize_error(e)}. Trying fallback...")
             continue
 
     # All models failed, yield grounded fallback

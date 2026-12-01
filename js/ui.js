@@ -1569,7 +1569,7 @@ class UIController {
     }
 
     // Desktop/floating layer toggle button (if present)
-    const toggleMapBaseLayer = () => {
+    this.toggleMapView = () => {
       if (!window.CampusMap) return;
       if (this.currentLayerMode === "street") {
         window.CampusMap.setBaseLayer("satellite");
@@ -1584,8 +1584,8 @@ class UIController {
       }
     };
 
-    if (layerBtn) layerBtn.addEventListener("click", toggleMapBaseLayer);
-    if (floatLayerBtn) floatLayerBtn.addEventListener("click", toggleMapBaseLayer);
+    if (layerBtn) layerBtn.addEventListener("click", this.toggleMapView);
+    if (floatLayerBtn) floatLayerBtn.addEventListener("click", this.toggleMapView);
 
     // Sync initial button active state with default satellite layer
     if (this.currentLayerMode === "satellite") {

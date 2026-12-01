@@ -116,6 +116,12 @@ class CreateBlockRequest(BaseModel):
     expiresAt: Optional[str] = None
 
 
+class UpdateBlockRequest(BaseModel):
+    reason: Optional[str] = Field(None, min_length=1, max_length=200)
+    expiresAt: Optional[str] = None
+    clearExpiry: bool = False
+
+
 # ---------------- Public Endpoints ----------------
 
 @router.get("/api/blocks")
@@ -227,6 +233,32 @@ def create_block(payload: CreateBlockRequest, current_user: str = Depends(get_cu
     log_audit(current_user, "CREATE_BLOCK", block_id, f"Blocked {payload.type} '{payload.name}' ({payload.refId}): {payload.reason}")
 
     return {"status": "ok", "block": new_block}
+
+
+@router.patch("/api/admin/blocks/{block_id}")
+def update_block(block_id: str, payload: UpdateBlockRequest, current_user: str = Depends(get_current_admin)):
+    blocks = load_raw_blocks()
+    target = next((b for b in blocks if b.get("id") == block_id), None)
+
+    if not target:
+        raise HTTPException(status_code=404, detail="Block not found.")
+
+    if payload.reason is not None:
+        target["reason"] = payload.reason.strip()
+    if payload.clearExpiry:
+        target["expiresAt"] = None
+    elif payload.expiresAt is not None:
+        target["expiresAt"] = payload.expiresAt
+
+    atomic_write_json(BLOCKS_FILE, blocks)
+    log_audit(
+        current_user,
+        "UPDATE_BLOCK",
+        block_id,
+        f"Updated {target.get('name', 'path')} ({target.get('refId')}): reason='{target.get('reason')}', expiresAt={target.get('expiresAt')}",
+    )
+
+    return {"status": "ok", "block": target}
 
 
 @router.delete("/api/admin/blocks/{block_id}")

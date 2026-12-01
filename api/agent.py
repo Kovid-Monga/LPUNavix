@@ -164,7 +164,7 @@ def is_location_seeking_query(text: str) -> bool:
 def is_location_proximity_query(text: str) -> bool:
     clean = text.strip().lower()
     return bool(re.search(
-        r"\b(?:near(?:\s+by|\s+me)?|closest(?:\s+to\s+me|\s+to\s+my\s+location)?|nearest(?:\s+to\s+me|\s+to\s+my\s+location)?|around\s+(?:me|my\s+location)|nearest\s+one|closest\s+one|nearby)\b",
+        r"\b(?:near(?:\s+by|\s+me)?|closest(?:\s+to\s+me|\s+to\s+my\s+location)?|nearest(?:\s+to\s+me|\s+to\s+my\s+location)?|around\s+(?:me|my\s+location)|nearest\s+one|closest\s+one|nearby|sabse\s+paas|aas\s*paas|aaspass|nazdeek|kareeb)\b",
         clean,
         re.I
     ))
@@ -935,7 +935,7 @@ def run_campus_agent(
     # 4. Physically Lost Assistance (Campus Navigation / Orientation)
     # -----------------------------------------------------------------------
     is_physically_lost = not is_lost_property and (
-        bool(re.search(r"\b(?:i(?:'m|\s+am)?(?:\s+(?:completely|totally|really|so))?\s+lost|lost\s+my\s+way|lost\s+on\s+campus|where\s+am\s+i|don'?t\s+know\s+where\s+i\s+am|help\s+me\s+i\s+am\s+lost|i\s+got\s+lost)\b", msg_lower))
+        bool(re.search(r"\b(?:i(?:'m|\s+am)?(?:\s+(?:completely|totally|really|so))?\s+lost|lost\s+my\s+way|lost\s+on\s+campus|where\s+am\s+i|don'?t\s+know\s+where\s+i\s+am|help\s+me\s+i\s+am\s+lost|i\s+got\s+lost|kho\s+gay[aei]|kho\s+gya|kahan\s+hoon|main\s+kahan|rasta\s+bhool)\b", msg_lower))
         or ("lost" in msg_lower and any(w in msg_lower for w in ["i am", "i'm", "im", "my way", "where am i", "help me", "on campus", "got lost"]))
         or msg_lower.strip() in ["lost", "i'm lost", "im lost"]
     )
@@ -1007,7 +1007,7 @@ def run_campus_agent(
         msg_lower
     ))
     is_other_request = bool(re.search(
-        r"\b(?:any\s+other|other\s+(?:one|ones|options?|places?|spots?|shops?|tuck\s*shops?|food\s*courts?|courts?|hostels?|gates?|auditoriums?)|another\s+(?:one|place|spot|option|shop|court|hostel|gate)|somewhere\s+else|something\s+else|elsewhere|what\s+else|apart\s+from\s+(?:this|that))\b",
+        r"\b(?:any\s+other|other\s+(?:one|ones|options?|places?|spots?|shops?|tuck\s*shops?|food\s*courts?|courts?|hostels?|gates?|auditoriums?)|another\s+(?:one|place|spot|option|shop|court|hostel|gate)|somewhere\s+else|something\s+else|elsewhere|what\s+else|apart\s+from\s+(?:this|that)|koi\s+aur|aur\s+koi|dusra|doosra|iske\s+alawa)\b",
         msg_lower
     ))
     if buy_pen_query and not is_other_request:
@@ -1060,36 +1060,29 @@ def run_campus_agent(
     # 5.5 General Alternative / "Any Other" / "Somewhere Else" Follow-Up Handler
     # -----------------------------------------------------------------------
     if is_other_request:
-        prev_text = ""
-        if last_entity and last_entity.get("name"):
-            prev_text += " " + str(last_entity["name"]).lower()
-        if last_entity and last_entity.get("category"):
-            prev_text += " " + str(last_entity["category"]).lower()
-        if history:
-            for h in history[-4:]:
-                prev_text += " " + str(h.get("content", "")).lower()
-        combined_ctx = msg_lower + " " + prev_text
+        def _match_alt_pool(ctx_str: str) -> Tuple[List[Dict[str, Any]], str]:
+            if any(w in ctx_str for w in ["tuck", "stationery", "stationary", "pen", "notebook"]):
+                return dl.find_stationery(), "stationery tuck shop"
+            if any(w in ctx_str for w in ["food", "hungry", "eat", "dining", "cafe", "canteen", "snack"]):
+                return [loc for loc in dl.locations if loc.get("category") == "food" or loc.get("type") == "Food Court"], "food court"
+            if any(w in ctx_str for w in ["auditorium", "audi", "unipolis", "mittal"]):
+                return [loc for loc in dl.locations if loc.get("id") in ["sh-baldevraj-mittal-auditorium", "shanti-devi-mittal-auditorium", "unipolis"]], "auditorium"
+            if any(w in ctx_str for w in ["gate", "entrance"]):
+                return [loc for loc in dl.locations if "main-gate" in loc.get("id", "")], "gate"
+            if any(w in ctx_str for w in ["boys hostel", "bh-"]):
+                return [loc for loc in dl.locations if loc.get("type") == "Boys Hostel"], "boys hostel"
+            if any(w in ctx_str for w in ["girls hostel", "gh-"]):
+                return [loc for loc in dl.locations if loc.get("type") == "Girls Hostel"], "girls hostel"
+            return [], "place"
 
-        alt_pool: List[Dict[str, Any]] = []
-        alt_kind = "place"
-        if any(w in combined_ctx for w in ["food", "hungry", "eat", "dining", "cafe", "unimall", "canteen", "snack"]):
-            alt_pool = [loc for loc in dl.locations if loc.get("category") == "food" or loc.get("type") == "Food Court"]
-            alt_kind = "food court"
-        elif any(w in combined_ctx for w in ["tuck", "stationery", "stationary", "pen", "notebook"]):
-            alt_pool = dl.find_stationery()
-            alt_kind = "stationery tuck shop"
-        elif any(w in combined_ctx for w in ["auditorium", "audi", "unipolis", "mittal"]):
-            alt_pool = [loc for loc in dl.locations if loc.get("id") in ["sh-baldevraj-mittal-auditorium", "shanti-devi-mittal-auditorium", "unipolis"]]
-            alt_kind = "auditorium"
-        elif any(w in combined_ctx for w in ["gate", "entrance"]):
-            alt_pool = [loc for loc in dl.locations if "main-gate" in loc.get("id", "")]
-            alt_kind = "gate"
-        elif any(w in combined_ctx for w in ["boys hostel", "bh-"]):
-            alt_pool = [loc for loc in dl.locations if loc.get("type") == "Boys Hostel"]
-            alt_kind = "boys hostel"
-        elif any(w in combined_ctx for w in ["girls hostel", "gh-"]):
-            alt_pool = [loc for loc in dl.locations if loc.get("type") == "Girls Hostel"]
-            alt_kind = "girls hostel"
+        # 1. Check current message first, then last_entity, then most recent history turn
+        alt_pool, alt_kind = _match_alt_pool(msg_lower)
+        if not alt_pool and last_entity:
+            le_ctx = f"{last_entity.get('name', '')} {last_entity.get('category', '')}".lower()
+            alt_pool, alt_kind = _match_alt_pool(le_ctx)
+        if not alt_pool and history:
+            recent_ctx = " ".join(str(h.get("content", "")).lower() for h in history[-2:])
+            alt_pool, alt_kind = _match_alt_pool(recent_ctx)
 
         if alt_pool:
             excluded_name = str(last_entity.get("name", "")).strip().lower() if last_entity else ""

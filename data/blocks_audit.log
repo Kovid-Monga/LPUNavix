@@ -110,3 +110,15 @@
 [2026-11-04T08:03:40.829705+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_0499211561b4] Unblocked Campus Footpath (31.252330,75.703096__31.252333,75.702884)
 [2026-11-30T18:14:10.354922+00:00] [USER:kovid] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from 2409:40d1:1028:7f71:a087:50ff:fef3:1e37
 [2026-11-30T18:14:29.309343+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_4689a04bdcd4] Blocked segment 'Campus Footpath' (31.252094,75.701519__31.252096,75.701936): Footpath maintenance / Repair
+[2026-11-30T18:51:53.074168+00:00] [USER:kovid] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from 2409:40d1:1028:7f71:a087:50ff:fef3:1e37
+[2026-11-30T18:52:08.420869+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_4689a04bdcd4] Unblocked Campus Footpath (31.252094,75.701519__31.252096,75.701936)
+[2026-11-30T18:52:40.844887+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_d1f860394f0d] Blocked segment 'Campus Footpath' (31.252094,75.701519__31.252096,75.701936): Footpath maintainace
+[2026-11-30T18:52:47.192277+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_18e8e9ec55b9] Blocked segment 'Campus Footpath' (31.250398,75.702373__31.251744,75.702348): Footpath maintenance / Repair
+[2026-11-30T19:36:40.460807+00:00] [USER:test_admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_760bd1f2416b] Blocked segment 'Footpath near Block 34' (test-seg-999): Initial maintenance
+[2026-11-30T19:36:40.482103+00:00] [USER:test_admin] [ACTION:UPDATE_BLOCK] [BLOCK_ID:blk_760bd1f2416b] Updated Footpath near Block 34 (test-seg-999): reason='Extended repair work', expiresAt=2099-01-01T00:00:00Z
+[2026-11-30T19:36:40.502865+00:00] [USER:test_admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_760bd1f2416b] Unblocked Footpath near Block 34 (test-seg-999)
+[2026-11-30T19:42:00.376241+00:00] [USER:kovid] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from 2409:40d1:1028:7f71:a087:50ff:fef3:1e37
+[2026-11-30T19:42:03.571858+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_d1f860394f0d] Unblocked Campus Footpath (31.252094,75.701519__31.252096,75.701936)
+[2026-11-30T19:42:04.738420+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_18e8e9ec55b9] Unblocked Campus Footpath (31.250398,75.702373__31.251744,75.702348)
+[2026-11-30T19:43:45.708658+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_d5a1bc25aeaf] Blocked segment 'Footpath near Block 25 (CSE)' (31.252136,75.702403__31.252231,75.702473): Footpath maintenance / Repair
+[2026-11-30T19:51:56.560940+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_d5a1bc25aeaf] Unblocked Footpath near Block 25 (CSE) (31.252136,75.702403__31.252231,75.702473)

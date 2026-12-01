@@ -1,20 +1,22 @@
 # LPUNavix Project Memory & State
 
 ## Architecture & Technology Stack
-- **Backend**: FastAPI (Python 3.14, Uvicorn)
-- **Primary Retrieval**: Canonical Campus Property Knowledge Graph (`data.js`) + Gemini Vector Embeddings (`gemini-embedding-001`, 3072 dimensions)
-- **Primary LLM Generation**: Google Gemini 2.5 Flash (`gemini-2.5-flash` via `google-genai` SDK) with multi-model fallback (`gemini-2.5-flash-lite`, `gemini-1.5-flash`)
-- **Strict Data Grounding**: All responses strictly grounded in `data.js`. Absolutely zero hallucinated buildings or dining halls.
-- **Dynamic Conversational Engine**: Comprehensive interactive conversational resolver (`resolve_conversational_interaction`) handling fillers (`hmm`, `um`), confirmations (`ok`, `cool`), gratitude (`thanks`), greetings, farewells, and chatter with real conversational memory.
-- **Ollama Status**: Completely eliminated from the codebase (no local 11434 daemon, no background threads, no config variables).
+- **Backend**: FastAPI (Python 3, Uvicorn) with `StreamingSafeGZipMiddleware` (bypasses GZip buffering on `/api/agent/chat/stream` SSE)
+- **Primary Retrieval**: Canonical Campus Property Knowledge Graph (`js/data.js`, 120 normalized records) + Gemini Vector Embeddings (`gemini-embedding-001`, 3,072 dimensions, SHA-256 cached in `data/campus_vectors.npy`)
+- **Primary LLM Generation**: `.env`-configured `gemini-3.5-flash-lite` via `google-genai` SDK with fallbacks (`gemini-flash-lite-latest`, `gemini-3.8-flash`), `MODEL_TIMEOUT_SECONDS` per-model timeout, and `_format_grounded_fallback()` offline backup
+- **Strict Data Grounding**: All responses strictly grounded in `js/data.js`. Casual, friendly campus-buddy persona with zero hallucinated buildings or raw coordinates (`_clean_coordinates_from_text`).
+- **Dynamic Conversational Engine**: Hybrid multi-tier pipeline (`api/agent.py`): Tier-1 deterministic/GPS/entity rules → Tier-2 3,072-dim vector search → Step 13 LLM query-rewrite retry (`rewrite_campus_query`) → Step 14 open chat.
+- **Deployment**: Configured for Render (`render.yaml`, `GEMINI_SSL_VERIFY=true` in production).
 
-## Verified Test Suites
-- `pytest tests/`: 36 / 36 passed.
-- `tests/validate_user_test_cases.py`: 9 / 9 passed.
-- `pytest tests/test_criteria.py`: 3 / 3 passed.
-  - Criterion 1: 0 negative queries in confident tier.
-  - Criterion 2: >= 90% of typo queries resolve at rank 1.
-  - Criterion 3: "how many HODs" returns 13 from data_loader.
+## Verified Checks (Latest Session)
+- `FastAPI TestClient` end-to-end checks passed:
+  - Location-aware `"I am lost"` & `"Which is the nearest food court?"` inside campus and outside campus boundary (Main Gate notice + nearest card).
+  - `"I am hungry"` / `"mujhe bhuuk lagi hai"` with/without GPS (returns nearest food court or individual food court cards, never generic `"Food Court"` or tuck shops).
+  - `"tuck shop in 28"` + `"any other nearby"` / `"koi aur"` (both online and offline `GEMINI_API_KEY=""`).
+  - `UniMall` card deduplication (`select_location_cards`) and `Uni Health Center` (`Ground Level, LPU Campus`, no `Block 28 Room 209`).
+  - Typo/Hinglish query rewrite (`"black co 26"`, `"unimol kidhar h"`, `"centrl libry"`, `"tuck shp"`).
+  - `POST` → `PATCH` → `DELETE /api/admin/blocks` and `/api/agent/chat/stream` non-gzipped SSE output.
+- `node --check` passed on `js/assistant.js`, `js/directions.js`, `js/admin_blocks.js`, and `js/ui.js`.
 
 ## Key Fixes Applied
 1. **Interactive Conversational Engine**:
@@ -31,12 +33,12 @@
    - Guarded subword token boosting so low-similarity queries (< 0.20 cosine) are never boosted to 0.900 confident tier.
    - Eliminated false matches for "how are you" (previously boosted `conn-33-34` to 0.900).
 4. **Healthcare & Hospital Intent**:
-   - "not feeling well", "hospital", "clinic", "doctor", "injured", "headache" route directly to `Uni Health Center` with location card and directions, preventing incorrect routing to DSR/DSW or canned refusals.
-5. **Food Grounding (Anti-Hallucination)**:
-   - Specific food queries (e.g. "paneer doss", "pizza", "burger") explain that while individual dish menus are not itemized, UniMall Food Court and block tuck shops offer complete multi-cuisine options. Strictly forbids inventing non-existent buildings (like "North Block, Dining Hall 2").
-6. **Dynamic LLM Generation**:
-   - "lost" queries now pass campus boundary and landmark context into dynamic LLM synthesis rather than returning static canned text.
-7. **Semantic Vector Entity Resolution & LLM Thinking for Navigation**:
-   - Upgraded 
-esolve_location_token with Step 3 Vector Semantic Resolution Fallback (campus_vectors.npy 3072-dim). Unfamiliar, misspelled, or slang tokens (e.g. 'indoor badminton', 'reading room', 'vehicle entrance', 'unihealth') automatically resolve to authentic campus entities and coordinates.
-   - Added extract_navigation_route_via_llm powered by Gemini Reasoning & Thinking with structured JSON output, allowing the agent to extract navigation intent and endpoints from natural conversational requests when regex templates don't match.
+   - `"not feeling well"`, `"hospital"`, `"clinic"`, `"doctor"`, `"mujhe dawai chahiye"` route to `Uni Health Center` using verified `js/data.js` fields (`Ground Level, LPU Campus` — removed outdated hardcoded `"Block 28 (Room 209)"`).
+5. **Food Grounding & Nearest Food Courts**:
+   - `concept_food`, `get_multi_entity_candidates`, and Tier-2 `"food-court"` group resolution now dynamically rank the 5 campus food courts (`Central Cafe`, `MB Food Square`, `34 Food Court`, `Food Court Behind Boys Apartment`, `Food Court Behind BH1`) by GPS distance, and never recommend Stationery Tuck Shops for food.
+6. **GPS Proximity, Boundary & `"Any Other"` Follow-Ups**:
+   - `js/assistant.js` auto-fetches browser GPS; `api/agent.py` checks `is_user_on_campus()` (adding Main Gate notice if outside while still returning nearest card/directions) and handles `"any other"` / `"somewhere else"` / `"koi aur"` follow-ups across food courts, tuck shops, auditoriums, gates, and hostels (prioritizing current message over history).
+7. **Streaming, Card Dedup & Typo/Hinglish Resilience**:
+   - `StreamingSafeGZipMiddleware` + `18ms` client reveal loop (`js/assistant.js`) provide smooth text-by-text streaming; `select_location_cards()` deduplicates by ID and normalized name (fixing duplicate `UniMall` cards); `resolve_location_token` + `rewrite_campus_query()` + offline Hinglish aliases handle typos and Hinglish online and offline.
+8. **Admin Road Closures & Settings UI**:
+   - Added `PATCH /api/admin/blocks/{block_id}`, click-to-manage existing closures, auto-landmark naming, expiry badges, and `📍 Locate` in `js/admin_blocks.js`; fixed **Switch Map View** (`UIController.toggleMapView()`), set **Voice Guidance** to `Disabled`, and updated **About** to `LPUNavix` / `Made By: Kovid Monga`.

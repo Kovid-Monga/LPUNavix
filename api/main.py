@@ -198,7 +198,9 @@ def get_active_locations():
     return active
 
 
-# Serves LPUNavix navigation frontend from the project root.
+# Serves LPUNavix navigation frontend from frontend/dist when built, falling back to repo root.
 # Registered LAST so it doesn't swallow the /api/... routes defined above.
 STATIC_DIR = Path(__file__).resolve().parent.parent
-app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+DIST_DIR = STATIC_DIR / "frontend" / "dist"
+FRONTEND_DIR = DIST_DIR if (DIST_DIR / "index.html").exists() else STATIC_DIR
+app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="static")

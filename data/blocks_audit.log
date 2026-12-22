@@ -122,3 +122,11 @@
 [2026-11-30T19:42:04.738420+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_18e8e9ec55b9] Unblocked Campus Footpath (31.250398,75.702373__31.251744,75.702348)
 [2026-11-30T19:43:45.708658+00:00] [USER:kovid] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_d5a1bc25aeaf] Blocked segment 'Footpath near Block 25 (CSE)' (31.252136,75.702403__31.252231,75.702473): Footpath maintenance / Repair
 [2026-11-30T19:51:56.560940+00:00] [USER:kovid] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_d5a1bc25aeaf] Unblocked Footpath near Block 25 (CSE) (31.252136,75.702403__31.252231,75.702473)
+[2026-12-22T19:59:03.925460+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-22T19:59:03.940642+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_3881b0155f9c] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-22T19:59:03.955202+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_3881b0155f9c] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-22T19:59:03.963984+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-22T19:59:30.799062+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-22T19:59:30.809054+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_6bab903b4559] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-22T19:59:30.823036+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_6bab903b4559] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-22T19:59:30.830053+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked

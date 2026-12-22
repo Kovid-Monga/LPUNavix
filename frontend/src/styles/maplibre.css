@@ -1,0 +1,620 @@
+/* ==========================================================================
+   MapLibre-managed DOM Markers, Clusters, Route Pins & Popups ONLY.
+   All React UI panels/modals/buttons use Tailwind CSS utilities.
+   ========================================================================== */
+
+#map {
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+
+.maplibregl-ctrl-bottom-left,
+.maplibregl-ctrl-bottom-right {
+  z-index: 4;
+}
+
+/* Custom campus pin wrapper */
+.campus-pin-wrapper {
+  width: 0 !important;
+  height: 0 !important;
+  position: relative !important;
+  background: transparent !important;
+  border: none !important;
+  overflow: visible !important;
+  pointer-events: none;
+}
+
+.campus-pin-wrapper > * {
+  pointer-events: auto;
+}
+
+/* Category Specific Color Tokens */
+.pin-academics, .pin-academic, .cluster-academics, .cluster-academic {
+  --cat-color: #374151;
+  --cat-color-light: #f3f4f6;
+  --cat-color-glow: rgba(55, 65, 81, 0.22);
+}
+
+.pin-healthcare, .pin-medical, .cluster-healthcare, .cluster-medical {
+  --cat-color: #ef4444;
+  --cat-color-light: #fee2e2;
+  --cat-color-glow: rgba(239, 68, 68, 0.28);
+}
+
+.pin-food, .pin-dining, .cluster-food, .cluster-dining {
+  --cat-color: #8b5cf6;
+  --cat-color-light: #f3e8ff;
+  --cat-color-glow: rgba(139, 92, 246, 0.28);
+}
+
+.pin-library, .pin-libraries, .cluster-library, .cluster-libraries {
+  --cat-color: #0d9488;
+  --cat-color-light: #ccfbf1;
+  --cat-color-glow: rgba(13, 148, 136, 0.28);
+}
+
+.pin-transport, .pin-transit, .cluster-transport, .cluster-transit {
+  --cat-color: #2563eb;
+  --cat-color-light: #dbeafe;
+  --cat-color-glow: rgba(37, 99, 235, 0.28);
+}
+
+.pin-parking, .cluster-parking {
+  --cat-color: #0284c7;
+  --cat-color-light: #e0f2fe;
+  --cat-color-glow: rgba(2, 132, 199, 0.28);
+}
+
+.pin-gates, .pin-gate, .cluster-gates, .cluster-gate {
+  --cat-color: #d97706;
+  --cat-color-light: #fef3c7;
+  --cat-color-glow: rgba(217, 119, 6, 0.28);
+}
+
+.pin-auditorium, .cluster-auditorium {
+  --cat-color: #e11d48;
+  --cat-color-light: #ffe4e6;
+  --cat-color-glow: rgba(225, 29, 72, 0.28);
+}
+
+.pin-park, .cluster-park {
+  --cat-color: #16a34a;
+  --cat-color-light: #dcfce7;
+  --cat-color-glow: rgba(22, 163, 74, 0.28);
+}
+
+.pin-tech, .cluster-tech {
+  --cat-color: #4f46e5;
+  --cat-color-light: #eef2ff;
+  --cat-color-glow: rgba(79, 70, 229, 0.28);
+}
+
+.pin-sports, .pin-recreation, .cluster-sports, .cluster-recreation {
+  --cat-color: #059669;
+  --cat-color-light: #d1fae5;
+  --cat-color-glow: rgba(5, 150, 105, 0.28);
+}
+
+.pin-hostels, .pin-hostel, .cluster-hostels, .cluster-hostel {
+  --cat-color: #7c3aed;
+  --cat-color-light: #f5f3ff;
+  --cat-color-glow: rgba(124, 58, 237, 0.28);
+}
+
+.pin-finance, .cluster-finance {
+  --cat-color: #b45309;
+  --cat-color-light: #fef3c7;
+  --cat-color-glow: rgba(180, 83, 9, 0.28);
+}
+
+.pin-shop, .cluster-shop, .pin-stationery, .cluster-stationery, .pin-tuck-shop, .cluster-tuck-shop {
+  --cat-color: #ea580c;
+  --cat-color-light: #ffedd5;
+  --cat-color-glow: rgba(234, 88, 12, 0.28);
+}
+
+.pin-offices, .pin-office, .pin-admin, .pin-administrative, .cluster-offices, .cluster-office, .cluster-admin, .cluster-administrative {
+  --cat-color: #db2777;
+  --cat-color-light: #fce7f3;
+  --cat-color-glow: rgba(219, 39, 119, 0.28);
+}
+
+.pin-others, .pin-other, .cluster-others, .cluster-other {
+  --cat-color: #64748b;
+  --cat-color-light: #f1f5f9;
+  --cat-color-glow: rgba(100, 116, 139, 0.22);
+}
+
+/* Base Data-Point Marker Pin: Floating Pill + Stem + Anchor Dot */
+.custom-campus-pin {
+  --cat-color: #64748b;
+  --cat-color-light: #f1f5f9;
+  --cat-color-glow: rgba(100, 116, 139, 0.22);
+  position: absolute;
+  left: 0;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  padding: 3.5px 10px 3.5px 6px;
+  border-radius: 20px;
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  pointer-events: auto;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.custom-campus-pin::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 1.5px;
+  height: 12px;
+  background: var(--cat-color);
+  pointer-events: none;
+  transition: background-color 0.2s ease, height 0.18s ease;
+}
+
+.custom-campus-pin::before {
+  content: '';
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cat-color);
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.custom-campus-pin:hover {
+  transform: translateX(-50%) translateY(-2px) scale(1.03);
+  border-color: var(--cat-color);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--cat-color), 0 0 10px var(--cat-color-glow);
+  z-index: 1000 !important;
+}
+
+.custom-campus-pin:hover::after {
+  height: 14px;
+}
+
+.custom-campus-pin:hover::before {
+  top: calc(100% + 14px);
+  transform: translate(-50%, -50%) scale(1.15);
+  box-shadow: 0 0 0 2px var(--cat-color), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.custom-campus-pin .pin-circle {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 50%;
+  background: var(--cat-color-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.custom-campus-pin .pin-icon {
+  width: 12px;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cat-color);
+}
+
+.custom-campus-pin .pin-icon svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
+.custom-campus-pin .pin-label {
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 12px;
+  color: #1e293b;
+  letter-spacing: -0.15px;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.custom-campus-pin.selected,
+.custom-campus-pin.revealed {
+  border-color: var(--cat-color);
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 0 0 1.5px var(--cat-color), 0 0 14px var(--cat-color-glow);
+  z-index: 1000 !important;
+  transform: translateX(-50%) translateY(-2px);
+}
+
+.custom-campus-pin.selected .pin-label,
+.custom-campus-pin.revealed .pin-label {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.custom-campus-pin.selected::after,
+.custom-campus-pin.revealed::after {
+  height: 14px;
+}
+
+.custom-campus-pin.selected::before,
+.custom-campus-pin.revealed::before {
+  top: calc(100% + 14px);
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--cat-color), 0 2px 8px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%) scale(1.2);
+}
+
+/* Icon-Only Pin (Collision Avoidance Mode) */
+.custom-campus-pin.pin-icon-only {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  transform: none !important;
+  pointer-events: auto;
+}
+
+.custom-campus-pin.pin-icon-only .pin-circle,
+.custom-campus-pin.pin-icon-only .pin-label,
+.custom-campus-pin.pin-icon-only::after {
+  display: none !important;
+}
+
+.custom-campus-pin.pin-icon-only::before {
+  display: block !important;
+  top: 0 !important;
+  left: 0 !important;
+  transform: translate(-50%, -50%) !important;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.custom-campus-pin.pin-icon-only:hover {
+  background: #ffffff !important;
+  border: 1px solid var(--cat-color) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--cat-color), 0 0 10px var(--cat-color-glow) !important;
+  padding: 3.5px 10px 3.5px 6px !important;
+  width: auto !important;
+  height: auto !important;
+  left: 0 !important;
+  bottom: 12px !important;
+  transform: translateX(-50%) translateY(-2px) !important;
+  z-index: 1000 !important;
+}
+
+.custom-campus-pin.pin-icon-only:hover .pin-circle {
+  display: flex !important;
+  animation: label-pop-in 0.15s ease-out;
+}
+
+.custom-campus-pin.pin-icon-only:hover .pin-label {
+  display: inline-block !important;
+  animation: label-pop-in 0.15s ease-out;
+}
+
+.custom-campus-pin.pin-icon-only:hover::after {
+  display: block !important;
+  top: 100% !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  height: 14px !important;
+}
+
+.custom-campus-pin.pin-icon-only:hover::before {
+  top: calc(100% + 14px) !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) scale(1.15) !important;
+}
+
+/* Cluster / Grouped Label */
+.custom-campus-cluster {
+  --cat-color: #374151;
+  --cat-color-light: #f3f4f6;
+  --cat-color-glow: rgba(55, 65, 81, 0.22);
+  position: absolute;
+  left: 0;
+  bottom: 12px;
+  transform: translateX(-50%);
+  cursor: pointer;
+  user-select: none;
+  pointer-events: auto;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.custom-campus-cluster::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 1.5px;
+  height: 12px;
+  background: var(--cat-color);
+  pointer-events: none;
+}
+
+.custom-campus-cluster::before {
+  content: '';
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cat-color);
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.custom-campus-cluster .cluster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  border-radius: 20px;
+  padding: 3.5px 8px 3.5px 5px;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+  white-space: nowrap;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.custom-campus-cluster:hover .cluster-pill {
+  border-color: var(--cat-color);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--cat-color), 0 0 10px var(--cat-color-glow);
+}
+
+.custom-campus-cluster .cluster-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--cat-color-light);
+  color: var(--cat-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.custom-campus-cluster .cluster-icon svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
+.custom-campus-cluster .cluster-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e293b;
+  letter-spacing: -0.15px;
+  white-space: nowrap;
+}
+
+.custom-campus-cluster .cluster-count {
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--cat-color);
+  color: #ffffff;
+  padding: 1.5px 6px;
+  border-radius: 10px;
+  min-width: 18px;
+  text-align: center;
+  line-height: 1.35;
+}
+
+.custom-campus-cluster .cluster-count::before {
+  content: '+';
+}
+
+/* Dark theme adjustments for MapLibre pins & clusters */
+[data-theme="dark"] .custom-campus-pin,
+[data-theme="dark"] .custom-campus-cluster .cluster-pill {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="dark"] .custom-campus-pin::before,
+[data-theme="dark"] .custom-campus-cluster::before {
+  border-color: #1e293b;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="dark"] .custom-campus-pin .pin-circle,
+[data-theme="dark"] .custom-campus-cluster .cluster-icon {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .custom-campus-pin .pin-label,
+[data-theme="dark"] .custom-campus-cluster .cluster-title {
+  color: #f1f5f9;
+}
+
+[data-theme="dark"] .custom-campus-pin.selected,
+[data-theme="dark"] .custom-campus-pin.revealed {
+  background: #0f172a;
+  border-color: var(--cat-color);
+}
+
+/* Zoom-based POI Label Visibility compatibility */
+.hide-poi-labels .custom-campus-pin:not(.selected):not(.revealed) {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  transform: none !important;
+}
+
+.hide-poi-labels .custom-campus-pin:not(.selected):not(.revealed) .pin-circle,
+.hide-poi-labels .custom-campus-pin:not(.selected):not(.revealed) .pin-label,
+.hide-poi-labels .custom-campus-pin:not(.selected):not(.revealed)::after {
+  display: none !important;
+}
+
+.hide-poi-labels .custom-campus-pin:not(.selected):not(.revealed)::before {
+  display: block !important;
+  top: 0 !important;
+  left: 0 !important;
+  transform: translate(-50%, -50%) !important;
+}
+
+/* User Location Marker (Pulsing Blue Dot) */
+.user-location-marker {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.user-location-dot {
+  width: 16px;
+  height: 16px;
+  background: #2563eb;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.6);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+}
+
+.user-location-pulse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 48px;
+  height: 48px;
+  background: rgba(37, 99, 235, 0.3);
+  border-radius: 50%;
+  animation: pulseGlow 2.2s infinite ease-out;
+  z-index: 1;
+}
+
+/* Route Markers */
+.map-route-marker-icon {
+  width: 0 !important;
+  height: 0 !important;
+  position: relative !important;
+  overflow: visible !important;
+}
+
+.map-route-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.start-route-marker .origin-ring-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 4px solid var(--color-accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+}
+
+.start-route-marker .origin-pill,
+.stop-route-marker .stop-pill {
+  position: absolute;
+  left: 14px;
+  top: -11px;
+  margin-left: 0;
+}
+
+.dest-route-marker .dest-pin-svg-wrap {
+  width: 24px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 3px 8px rgba(220, 38, 38, 0.45));
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-12px, -30px);
+}
+
+.dest-route-marker .dest-pill {
+  position: absolute;
+  left: 16px;
+  top: -24px;
+  margin-left: 0;
+}
+
+.stop-route-marker .stop-dot-marker {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f59e0b;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+}
+
+.route-marker-pill {
+  margin-left: 8px;
+  background: #0f172a;
+  color: #ffffff;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3.5px 9px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+  z-index: 10;
+}
+
+.route-marker-pill.dest-pill {
+  background: #7f1d1d;
+  border-color: rgba(239, 68, 68, 0.4);
+}

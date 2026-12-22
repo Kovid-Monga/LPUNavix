@@ -33,7 +33,6 @@ export function CampusMapView() {
     const engine = new CampusMapEngine({
       onSelectLocation: (loc) => showLocationDetails(loc, false, 'minimized'),
       onSelectGroup: (group) => showGroupDetails(group),
-      onBearingChange: (b) => setCompassBearing(b),
       onMapBackgroundClick: () => closeDetails(),
       onHazardClick: (blockId) => {
         const found = blocksRef.current.find((b) => b.id === blockId);
@@ -45,8 +44,19 @@ export function CampusMapView() {
         const nearest = engine.roadGraph.findNearestSegment(clickCoord);
         if (!nearest) return false;
         const seg = nearest.segment;
+        // Auto-landmark naming matching js/admin_blocks.js getNearestLandmarkName
+        let nearestLandmark: string | null = null;
+        let bestDist = Infinity;
+        for (const loc of (window.getAllCampusLocations?.() || window.CAMPUS_LOCATIONS || [])) {
+          const llat = typeof loc.lat === 'number' ? loc.lat : loc.coords?.[0];
+          const llng = typeof loc.lng === 'number' ? loc.lng : loc.coords?.[1];
+          if (typeof llat !== 'number' || typeof llng !== 'number' || !loc.name) continue;
+          const d = Math.hypot(llat - nearest.projected[0], llng - nearest.projected[1]);
+          if (d < bestDist) { bestDist = d; nearestLandmark = loc.name; }
+        }
+        const autoName = seg.name || (nearestLandmark ? `${featureType} near ${nearestLandmark}` : `${featureType} section`);
         beginBlockFromMapClick({
-          name: seg.name || `${featureType} near ${seg.p1[0].toFixed(4)}, ${seg.p1[1].toFixed(4)}`,
+          name: autoName,
           type: 'segment',
           refId: seg.segId,
           wayId: seg.wayId,

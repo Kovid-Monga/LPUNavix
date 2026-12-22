@@ -1,18 +1,77 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { MapPin, Send, Trash2, X } from 'lucide-react';
-import type { AssistantLocationCard, AssistantMessage } from '@/types/campus';
+import { useEffect, useRef, useState } from 'react';
+import type { AssistantLocationCard, AssistantMapAction, AssistantMessage } from '@/types/campus';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { sendAssistantMessage, type AssistantHistoryItem, type AssistantUserLocation } from '@/services/assistantApi';
 
-// Exact same localStorage keys as js/assistant.js
 const STORAGE_MESSAGES = 'lpunavix_assistant_chat_messages';
 const STORAGE_HISTORY = 'lpunavix_assistant_session_history';
 const STORAGE_LAST_ENTITY = 'lpunavix_assistant_last_entity';
 
 const DEFAULT_GREETING: AssistantMessage = {
   role: 'bot',
-  text: "Hi there! I'm your LPUNavix Campus Assistant.\n\nAsk me about the Central Library, Placement Cell (TPC), Shanti Devi Mittal Auditorium, faculty cabins, academic departments, blocks, hostels, or campus services!",
+  text: "Hi there! 😊 I'm your LPUNavix Campus Assistant ✨\n\nAsk me about the Central Library, Placement Cell (TPC), Shanti Devi Mittal Auditorium, faculty cabins, academic departments, blocks, hostels, or campus services!",
 };
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatInline(text: string): string {
+  let escaped = escapeHtml(text);
+  escaped = escaped.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  escaped = escaped.replace(/\*([^*]+?)\*/g, '<em>$1</em>');
+  escaped = escaped.replace(/(?:-&gt;|&rarr;|→)/g, '<span class="assistant-arrow">→</span>');
+  escaped = escaped.replace(/(?:·|&middot;)/g, '<span class="assistant-dot">·</span>');
+  return escaped;
+}
+
+function sanitizeReplyText(text: string): string {
+  if (!text) return '';
+  let cleaned = text.replace(/\r\n/g, '\n');
+  const cutPatterns = [
+    /(?:^|\b|\n)(?:suggested\s+)?(?:follow[-\s]?up\s*)?questions?[:\s-].*$/is,
+    /(?:^|\b|\n)(?:q1|q\.1|question\s*1|\[q1\])\s*[:\-)].*$/is,
+    /(?:^|\b|\n)1[.)]\s+.+?\?\s*2[.)].*$/is,
+  ];
+  for (const pat of cutPatterns) cleaned = cleaned.replace(pat, '');
+  cleaned = cleaned.replace(/^(?:reply|assistant|response|answer)\b[:\s-]*/i, '');
+  return cleaned.trim();
+}
+
+function formatResponseHtml(rawText: string): string {
+  const cleanedText = sanitizeReplyText(rawText);
+  if (!cleanedText) return '';
+  return cleanedText
+    .split(/(?:\n\s*\n)+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((para) => {
+      const lines = para.split('\n').map((l) => formatInline(l.trim())).filter(Boolean);
+      return `<p class="assistant-msg-para">${lines.join('<br>')}</p>`;
+    })
+    .join('');
+}
+
+function getCardMeta(card: AssistantLocationCard) {
+  let icon = '📍';
+  const cat = (card.category || '').toLowerCase();
+  let tagText = card.category ? card.category.toUpperCase() : 'CAMPUS';
+  if (cat.includes('study') || cat.includes('library')) { icon = '📚'; tagText = 'LIBRARY'; }
+  else if (cat.includes('food') || cat.includes('canteen') || cat.includes('mall')) { icon = '🍔'; tagText = 'DINING'; }
+  else if (cat.includes('health') || cat.includes('doctor')) { icon = '🏥'; tagText = 'HEALTH'; }
+  else if (cat.includes('finance') || cat.includes('atm')) { icon = '🏧'; tagText = 'ATM'; }
+  else if (cat.includes('stationery') || cat.includes('print')) { icon = '🖨️'; tagText = 'PRINT'; }
+  else if (cat.includes('faculty') || cat.includes('hod')) { icon = '👨‍🏫'; tagText = 'FACULTY'; }
+  else if (cat.includes('block') || cat.includes('academic')) { icon = '🏛️'; tagText = 'BLOCK'; }
+  else if (cat.includes('direction') || cat.includes('route')) { icon = '🧭'; tagText = 'ROUTE'; }
+  else if (card.subtitle && card.subtitle.length <= 16) { tagText = card.subtitle; }
+  return { icon, tagText };
+}
 
 function loadSavedMessages(): AssistantMessage[] {
   try {
@@ -171,8 +230,8 @@ export function AssistantPanel() {
           revealQueue.length = 0;
 
           const card = finalData.location_card || finalData.location_cards?.[0] || null;
-          if (card?.id || card?.name) {
-            lastEntityRef.current = { id: card.id, name: card.name || card.title };
+          if (card?.id || card?.title || card?.name) {
+            lastEntityRef.current = { id: card.id, name: card.title || card.name };
           }
 
           const replyText = finalData.reply || streamedText || "Sorry, I couldn't get a response right now.";
@@ -190,9 +249,7 @@ export function AssistantPanel() {
             }
             return copy;
           });
-          setHistory((prev) =>
-            [...prev, { role: 'assistant' as const, content: replyText }].slice(-10),
-          );
+          setHistory((prev) => [...prev, { role: 'assistant' as const, content: replyText }].slice(-10));
         },
       );
     } catch {
@@ -212,122 +269,222 @@ export function AssistantPanel() {
     }
   };
 
-  if (!assistantOpen) return null;
-
-  const renderCards = (msg: AssistantMessage) => {
-    const cards: AssistantLocationCard[] = msg.location_cards?.length
-      ? msg.location_cards
-      : msg.location_card
-        ? [msg.location_card]
-        : [];
-    if (cards.length === 0) return null;
-
+  const renderActions = (actions?: AssistantMapAction[]) => {
+    if (!Array.isArray(actions) || actions.length === 0) return null;
     return (
-      <div className="mt-2 flex flex-col gap-1.5">
-        {cards.map((card, i) => {
-          const title = card.name || card.title || 'Campus Place';
-          return (
-            <button
-              key={`${card.id || title}-${i}`}
-              type="button"
-              onClick={() => triggerShowOnMap(card.id || title)}
-              className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-app border border-line-light text-left hover:bg-pill transition-colors"
-            >
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-bold text-ink-primary truncate">{title}</div>
-                <div className="text-[11px] text-ink-secondary truncate">
-                  {card.location_notation || card.type || card.category || 'Tap to view on map'}
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-brand-primary text-ink-inverse text-[10.5px] font-bold shrink-0">
-                <MapPin className="w-3 h-3" /> Map
-              </span>
-            </button>
-          );
+      <div className="assistant-actions">
+        {actions.map((act, ai) => {
+          if (act.action_type === 'SET_DIRECTIONS') {
+            const dest = (act.end as { label?: string } | undefined)?.label || act.label || 'Destination';
+            const origin = (act.start as { label?: string } | undefined)?.label || null;
+            return (
+              <button
+                key={ai}
+                type="button"
+                className="assistant-action-btn assistant-action-btn--directions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerShowOnMap(dest, origin, act.stops || []);
+                }}
+              >
+                🧭 <strong>Get Directions</strong>
+              </button>
+            );
+          }
+          if (act.action_type === 'FLY_TO_LOCATION') {
+            const dest = act.label || 'Campus Location';
+            return (
+              <button
+                key={ai}
+                type="button"
+                className="assistant-action-btn assistant-action-btn--fly"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (act.coordinates && act.coordinates.length >= 2) {
+                    mapEngineRef.current?.flyTo(act.coordinates, 18);
+                  }
+                  triggerShowOnMap(dest);
+                }}
+              >
+                📍 <strong>View on Map</strong>
+              </button>
+            );
+          }
+          return null;
         })}
       </div>
     );
   };
 
-  return (
-    <section className="fixed right-3 left-3 md:left-auto md:right-5 bottom-[80px] md:bottom-5 md:w-[390px] h-[540px] max-h-[75vh] z-40 glass-panel rounded-3xl flex flex-col overflow-hidden animate-fade-in">
-      <div className="flex items-center justify-between px-4 py-3 bg-surface border-b border-line-light shrink-0">
-        <div>
-          <div className="text-[14.5px] font-extrabold text-ink-primary">Campus Assistant</div>
-          <div className="text-[11px] text-ink-secondary">LPUNavix AI Guide</div>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            title="Clear chat history"
-            onClick={clearHistory}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:bg-pill"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            title="Close"
-            onClick={() => setAssistantOpen(false)}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:bg-pill"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
+  const renderCards = (msg: AssistantMessage) => {
+    const cards: AssistantLocationCard[] = Array.isArray(msg.location_cards) && msg.location_cards.length > 0
+      ? msg.location_cards
+      : msg.location_card && (msg.location_card.title || msg.location_card.name)
+        ? [msg.location_card]
+        : [];
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
-        {messages.map((msg, idx) => (
-          <div
-            key={idx}
-            className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[13px] whitespace-pre-wrap leading-relaxed ${
-              msg.role === 'user'
-                ? 'self-end bg-brand-primary text-ink-inverse font-medium'
-                : 'self-start bg-card border border-line-light text-ink-primary'
-            }`}
-          >
-            {msg.text || (sending && idx === messages.length - 1 ? '...' : '')}
-            {msg.role === 'bot' && renderCards(msg)}
-            {msg.role === 'bot' && msg.suggestions && msg.suggestions.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {msg.suggestions.map((s, si) => (
-                  <button
-                    key={si}
-                    type="button"
-                    onClick={() => handleSend(s)}
-                    className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-pill text-ink-primary hover:bg-pill-hover border border-line-light"
-                  >
-                    {s}
-                  </button>
-                ))}
+    // Exact rule from js/assistant.js: render individual cards if 1..3, 0 if > 3
+    if (cards.length === 0 || cards.length > 3) {
+      return cards.length === 0 ? renderActions(msg.actions) : null;
+    }
+
+    return cards.map((card, i) => {
+      const title = card.title || card.name || 'Campus Place';
+      const { icon, tagText } = getCardMeta(card);
+      const effectiveActions = Array.isArray(card.actions) && card.actions.length > 0 ? card.actions : msg.actions;
+      return (
+        <div key={`${card.id || title}-${i}`} className="assistant-location-card">
+          <div className="assistant-loc-card-header">
+            <div className="assistant-loc-card-title">
+              {icon} <strong>{title}</strong>
+            </div>
+            <span className="assistant-loc-card-tag">{tagText}</span>
+          </div>
+          <div className="assistant-loc-card-details">
+            {card.subtitle && tagText !== card.subtitle && (
+              <div className="assistant-loc-card-row" style={{ fontWeight: 600, color: 'var(--color-primary, #2563eb)' }}>
+                <span className="assistant-loc-text">{card.subtitle}</span>
+              </div>
+            )}
+            {(card.location || card.location_notation) && (
+              <div className="assistant-loc-card-row">
+                <span className="assistant-loc-icon">📍</span>
+                <span className="assistant-loc-text">{card.location || card.location_notation}</span>
+                {card.code && <span className="assistant-loc-badge">{card.code}</span>}
+              </div>
+            )}
+            {card.hours && (
+              <div className="assistant-loc-card-row">
+                <span className="assistant-loc-icon">🕒</span>
+                <span className="assistant-loc-text">{card.hours}</span>
               </div>
             )}
           </div>
-        ))}
+          {effectiveActions && effectiveActions.length > 0 ? (
+            renderActions(effectiveActions)
+          ) : (
+            <div className="assistant-actions">
+              <button
+                type="button"
+                className="assistant-action-btn assistant-action-btn--fly"
+                onClick={() => triggerShowOnMap(card.id || title)}
+              >
+                📍 <strong>View on Map</strong>
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
+
+  return (
+    <div className={`assistant-panel${assistantOpen ? '' : ' assistant-panel--hidden'}`}>
+      <div className="assistant-header">
+        <div className="assistant-title-wrap">
+          <span className="assistant-title">Campus Assistant</span>
+          <span className="assistant-subtitle">LPUNavix AI Guide</span>
+        </div>
+        <div className="assistant-header-actions">
+          <button
+            type="button"
+            className="assistant-clear-btn"
+            aria-label="Clear chat history"
+            title="Clear chat history"
+            onClick={clearHistory}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="assistant-close"
+            aria-label="Close assistant"
+            title="Close assistant"
+            onClick={() => setAssistantOpen(false)}
+          >
+            &times;
+          </button>
+        </div>
+      </div>
+
+      <div ref={scrollRef} className="assistant-messages" role="log" aria-live="polite">
+        {messages.map((msg, idx) => {
+          const isTyping = sending && msg.role === 'bot' && idx === messages.length - 1 && !msg.text;
+          if (isTyping) {
+            return (
+              <div key={idx} className="assistant-msg assistant-msg--bot assistant-msg--typing">
+                <div className="assistant-typing-container">
+                  <span className="assistant-typing-label">Checking campus records...</span>
+                  <span className="assistant-typing-dots">
+                    <span className="typing-dot"></span>
+                    <span className="typing-dot"></span>
+                    <span className="typing-dot"></span>
+                  </span>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div key={idx} className={`assistant-msg assistant-msg--${msg.role}`}>
+              {msg.role === 'bot' ? (
+                <div
+                  className="assistant-msg-text"
+                  dangerouslySetInnerHTML={{ __html: formatResponseHtml(msg.text) }}
+                />
+              ) : (
+                <div className="assistant-msg-text">{msg.text}</div>
+              )}
+              {msg.role === 'bot' && renderCards(msg)}
+              {msg.role === 'bot' && Array.isArray(msg.suggestions) && msg.suggestions.length > 0 && (
+                <div className="assistant-followups">
+                  <div className="assistant-followup-title">Suggested follow-up:</div>
+                  {msg.suggestions.slice(0, 2).map((q, si) => (
+                    <button key={si} type="button" className="assistant-followup-chip" onClick={() => handleSend(q)}>
+                      <span className="assistant-followup-icon">💬</span>
+                      <span className="assistant-followup-text">{q}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       <form
+        className="assistant-input-row"
+        autoComplete="off"
+        data-lpignore="true"
+        data-form-type="other"
         onSubmit={(e) => {
           e.preventDefault();
           handleSend();
         }}
-        className="flex items-center gap-2 p-3 border-t border-line-light bg-surface shrink-0"
       >
         <input
+          type="search"
+          name="campus_assistant_message"
+          className="assistant-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about blocks, food, cabins..."
           disabled={sending}
-          className="flex-1 bg-app border border-line-light rounded-full px-4 py-2 text-[13px] text-ink-primary outline-none focus:border-line-focus"
+          placeholder="Ask about central library, placement cell, faculty cabins, blocks…"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          enterKeyHint="send"
+          data-lpignore="true"
+          data-form-type="other"
         />
-        <button
-          type="submit"
-          disabled={sending || !input.trim()}
-          className="w-9 h-9 rounded-full bg-brand-primary text-ink-inverse flex items-center justify-center disabled:opacity-50"
-        >
-          <Send className="w-4 h-4" />
+        <button type="submit" className="assistant-send" aria-label="Send message" disabled={sending}>
+          Send
         </button>
       </form>
-    </section>
+    </div>
   );
 }

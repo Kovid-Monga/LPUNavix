@@ -1,72 +1,82 @@
-import { Layers, Moon, Settings, Sun, VolumeX } from 'lucide-react';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { useTheme } from '@/context/ThemeContext';
 import { SidePanelDrawer } from '@/components/panels/SidePanelDrawer';
 
 export function SettingsPanel() {
-  const { activePanel, closePanels, layerMode, toggleLayerMode } = useCampusApp();
-  const { theme, toggleTheme } = useTheme();
+  const { activePanel, closePanels, toggleLayerMode } = useCampusApp();
+  const { toggleTheme } = useTheme();
 
   return (
     <SidePanelDrawer
-      title="Settings & Preferences"
-      subtitle="Customize your map experience"
-      icon={<Settings className="w-[18px] h-[18px]" />}
+      id="settings-panel"
+      title="Settings"
+      subtitle="Preferences & Map Options"
       open={activePanel === 'settings-panel'}
       onClose={closePanels}
+      showDragHandle
+      iconStyle={{ background: 'var(--bg-pill)', color: 'var(--text-primary)' }}
+      icon={
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      }
     >
-      <div className="flex flex-col gap-3">
-        <div className="p-3.5 bg-card border border-line-light rounded-2xl flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            {theme === 'dark' ? <Moon className="w-4 h-4 text-brand-primary" /> : <Sun className="w-4 h-4 text-amber-500" />}
-            <div>
-              <div className="text-[13px] font-bold text-ink-primary">Appearance</div>
-              <div className="text-[11px] text-ink-secondary">Current: {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="px-3 py-1.5 rounded-xl bg-pill text-ink-primary text-[12px] font-semibold hover:bg-pill-hover"
-          >
-            Toggle
+      <div style={{ fontWeight: 800, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: '-6px' }}>
+        General
+      </div>
+      <div className="loc-details-meta">
+        <div className="meta-row">
+          <span className="meta-label">Dark Mode</span>
+          <button type="button" className="preset-pill-btn" onClick={toggleTheme}>
+            Toggle Theme
           </button>
         </div>
-
-        <div className="p-3.5 bg-card border border-line-light rounded-2xl flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Layers className="w-4 h-4 text-brand-primary" />
-            <div>
-              <div className="text-[13px] font-bold text-ink-primary">Switch Map View</div>
-              <div className="text-[11px] text-ink-secondary capitalize">Active: {layerMode}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={toggleLayerMode}
-            className="px-3 py-1.5 rounded-xl bg-pill text-ink-primary text-[12px] font-semibold hover:bg-pill-hover"
-          >
-            Switch
+        <div className="meta-row">
+          <span className="meta-label">Map Satellite Layer</span>
+          <button type="button" className="preset-pill-btn" onClick={toggleLayerMode}>
+            Switch Map View
           </button>
         </div>
-
-        <div className="p-3.5 bg-card border border-line-light rounded-2xl flex items-center justify-between gap-3 opacity-80">
-          <div className="flex items-center gap-2.5">
-            <VolumeX className="w-4 h-4 text-ink-muted" />
-            <div>
-              <div className="text-[13px] font-bold text-ink-primary">Voice Guidance</div>
-              <div className="text-[11px] text-ink-secondary">Disabled</div>
-            </div>
-          </div>
-          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-pill text-ink-muted">Off</span>
+        <div className="meta-row">
+          <span className="meta-label">Distance Units</span>
+          <span className="meta-value">Metric (m, km)</span>
         </div>
+      </div>
 
-        <div className="p-4 bg-card border border-line-light rounded-2xl mt-2">
-          <div className="text-[14px] font-extrabold text-ink-primary">About LPUNavix</div>
-          <p className="text-[12px] text-ink-secondary mt-1">
-            Interactive Campus Navigation, Live Shuttle Tracking & AI Campus Assistant for Lovely Professional University.
-          </p>
-          <div className="text-[11.5px] font-semibold text-brand-primary mt-2">Made By: Kovid Monga</div>
+      <div style={{ fontWeight: 800, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: '-6px' }}>
+        Navigation
+      </div>
+      <div className="loc-details-meta">
+        <div className="meta-row">
+          <span className="meta-label">Default Mode</span>
+          <span className="meta-value">Walking</span>
+        </div>
+        <div className="meta-row">
+          <span className="meta-label">Voice Guidance</span>
+          <span className="badge" style={{ fontSize: '10px', background: '#e2e8f0', color: '#475569' }}>Disabled</span>
+        </div>
+        <div className="meta-row">
+          <span className="meta-label">Campus Auto-Reroute</span>
+          <span className="badge badge-live" style={{ fontSize: '10px' }}>Active</span>
+        </div>
+      </div>
+
+      <div style={{ fontWeight: 800, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: '-6px' }}>
+        About
+      </div>
+      <div className="loc-details-meta">
+        <div className="meta-row">
+          <span className="meta-label">Application</span>
+          <span className="meta-value">LPUNavix</span>
+        </div>
+        <div className="meta-row">
+          <span className="meta-label">Campus</span>
+          <span className="meta-value">Lovely Professional University</span>
+        </div>
+        <div className="meta-row">
+          <span className="meta-label">Made By</span>
+          <span className="meta-value">Kovid Monga</span>
         </div>
       </div>
     </SidePanelDrawer>

@@ -47,11 +47,18 @@ export async function fetchBlocks(): Promise<RoadBlock[]> {
 }
 
 export async function checkAdminSession(): Promise<{ ok: boolean; username?: string }> {
+  const token = getStoredAdminToken();
+  if (!token) {
+    return { ok: false };
+  }
   const res = await fetch('/api/admin/me', {
-    headers: authHeaders(),
+    headers: { Authorization: `Bearer ${token}` },
     credentials: 'include',
   });
-  if (!res.ok) return { ok: false };
+  if (!res.ok) {
+    setStoredAdminToken(null);
+    return { ok: false };
+  }
   const data = await res.json();
   return { ok: true, username: data.username };
 }

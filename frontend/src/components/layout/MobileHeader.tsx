@@ -1,4 +1,3 @@
-import { Settings, Shield } from 'lucide-react';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { useAdminBlocks } from '@/context/AdminBlocksContext';
 
@@ -7,41 +6,38 @@ export function MobileHeader() {
   const { openAdminPortal, isAdmin } = useAdminBlocks();
 
   return (
-    <header className="md:hidden fixed top-3 left-3 right-3 z-30 flex items-center justify-between pointer-events-none">
-      <button
-        type="button"
-        onClick={() => switchView('home')}
-        className="pointer-events-auto flex items-center gap-2.5 bg-surface-glass backdrop-blur-md border border-line-light rounded-full pl-2 pr-4 py-1.5 shadow-md"
-      >
-        <img src="/LPUNavix.png" alt="LPUNavix Logo" className="w-8 h-8 rounded-full object-contain" />
-        <div className="text-left leading-tight">
-          <div className="text-[14px] font-extrabold text-ink-primary">
-            LPU<span className="text-brand-primary">Navix</span>
+    <header className="mobile-app-header">
+      <div className="mobile-brand-pill" onClick={() => switchView('home')}>
+        <img src="/LPUNavix.png" alt="LPUNavix Logo" className="mobile-brand-logo" />
+        <div className="mobile-brand-info">
+          <div className="mobile-brand-title">
+            LPU<span>Navix</span>
           </div>
-          <div className="text-[9px] font-medium text-ink-secondary">Navigate. Explore. Connect.</div>
+          <div className="mobile-brand-tagline">Navigate. Explore. Connect.</div>
         </div>
-      </button>
-
-      <div className="pointer-events-auto flex items-center gap-2">
+      </div>
+      <div className="mobile-header-actions">
         <button
+          id="mobile-admin-btn"
           type="button"
-          onClick={openAdminPortal}
+          className={`mobile-action-btn admin-btn${isAdmin ? ' is-admin' : ''}`}
           title="Admin Portal"
-          className={`w-10 h-10 rounded-full flex items-center justify-center border shadow-md backdrop-blur-md transition-colors ${
-            isAdmin
-              ? 'bg-emerald-500 text-white border-emerald-400'
-              : 'bg-surface-glass text-ink-primary border-line-light'
-          }`}
+          onClick={openAdminPortal}
         >
-          <Shield className="w-[18px] h-[18px]" />
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
         </button>
         <button
           type="button"
-          onClick={() => switchView('settings')}
+          className="mobile-action-btn"
           title="Settings"
-          className="w-10 h-10 rounded-full flex items-center justify-center bg-surface-glass text-ink-primary border border-line-light shadow-md backdrop-blur-md"
+          onClick={() => switchView('settings')}
         >
-          <Settings className="w-[18px] h-[18px]" />
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
         </button>
       </div>
     </header>

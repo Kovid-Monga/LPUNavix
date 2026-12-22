@@ -1,6 +1,22 @@
 import maplibregl from 'maplibre-gl';
 import type { CampusGroup, CampusLocation, ComputedRoute, LatLng, LayerMode, RoadBlock, ThemeMode } from '@/types/campus';
-import { getAllCampusLocations, getCampusCenter, getCampusGroups, getLocationCoords } from '@/services/campusData';
+import { getAllCampusLocations, getCampusCenter, getLocationCoords } from '@/services/campusData';
+
+function isPointInPolygon(point: LatLng, vs: LatLng[]): boolean {
+  if (!Array.isArray(vs) || vs.length === 0) return true;
+  const x = point[0];
+  const y = point[1];
+  let inside = false;
+  for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
+    const xi = vs[i][0];
+    const yi = vs[i][1];
+    const xj = vs[j][0];
+    const yj = vs[j][1];
+    const intersect = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 import { CampusRoadGraph } from '@/engines/roadGraph';
 
 /**
@@ -114,8 +130,12 @@ export class CampusMapEngine {
   private justClickedMarker = false;
   private lastMarkerClickTime = 0;
   private onWindowResize = () => this.map?.resize();
+  private onWindowMouseMove: ((e: MouseEvent) => void) | null = null;
+  private onWindowMouseUp: (() => void) | null = null;
+  private markerRenderRaf: number | null = null;
   private dashAnimFrame: number | null = null;
-  private dashStep = 0;
+  private hasActiveRoutePreview = false;
+  private currentConnectors: LatLng[][] = [];
 
   constructor(callbacks: MapEngineCallbacks = {}) {
     this.callbacks = callbacks;
@@ -187,9 +207,15 @@ export class CampusMapEngine {
       }
     });
 
-    this.map.on('zoomend', () => this.renderLocationMarkers());
-    this.map.on('moveend', () => this.renderLocationMarkers());
-    this.map.on('rotate', () => this.callbacks.onBearingChange?.(this.map?.getBearing() || 0));
+    this.map.on('zoomend', () => this.scheduleMarkerRender());
+    this.map.on('moveend', () => this.scheduleMarkerRender());
+    this.map.on('rotate', () => {
+      // Update compass dial directly in DOM (zero React re-renders — matches js/map.js!)
+      const dial = document.querySelector('#ctrl-compass .compass-dial') as HTMLElement | null;
+      if (dial && this.map) {
+        dial.style.transform = `rotate(${-this.map.getBearing()}deg)`;
+      }
+    });
 
     this.map.on('click', (e) => {
       if (this.justClickedMarker || Date.now() - this.lastMarkerClickTime < 400) return;
@@ -240,6 +266,26 @@ export class CampusMapEngine {
       footpathBricks: this.buildFootpathBrickSeams(footpaths),
       roadDividers: this.buildRoadDividers(roads),
     };
+
+    // Sync coordinates from campus_data.geojson ONCE on load (not on every zoom/pan!)
+    const campusFeatures = campusData?.features;
+    if (Array.isArray(campusFeatures)) {
+      const geoCoordsMap = new Map<string, LatLng>();
+      for (const f of campusFeatures) {
+        const id = String(f.id ?? f.properties?.id ?? '');
+        const coords = f.geometry?.coordinates;
+        if (id && f.geometry?.type === 'Point' && Array.isArray(coords) && coords.length >= 2) {
+          geoCoordsMap.set(id, [coords[1], coords[0]]);
+        }
+      }
+      for (const loc of getAllCampusLocations()) {
+        if (loc.id && geoCoordsMap.has(loc.id)) {
+          const [glat, glng] = geoCoordsMap.get(loc.id)!;
+          loc.lat = glat;
+          loc.lng = glng;
+        }
+      }
+    }
 
     this.roadGraph.buildFromGeoJson(roads, footpaths);
     this.callbacks.onGraphReady?.(this.roadGraph);
@@ -309,52 +355,153 @@ export class CampusMapEngine {
     return { type: 'FeatureCollection', features };
   }
 
-  private buildFootpathBrickSeams(footpaths: GeoJsonCollection): GeoJsonCollection {
+  private buildFootpathBrickSeams(footpathCollection: GeoJsonCollection): GeoJsonCollection {
     const features: GeoJsonCollection['features'] = [];
+    if (!footpathCollection || !Array.isArray(footpathCollection.features)) {
+      return { type: 'FeatureCollection', features };
+    }
+
     const metresPerDegree = 111320;
     const courseLength = 1.6;
     const halfWidth = 2.15;
+    const numBricksAcross = 3;
 
-    for (const f of footpaths.features || []) {
-      if (f.geometry?.type !== 'LineString') continue;
-      const coords = f.geometry.coordinates as number[][];
-      if (!Array.isArray(coords) || coords.length < 2) continue;
+    // Precalculate junction hubs across the footpath network (fuzzy clustering within 6.5m)
+    const endpoints: Array<{ idx: number; coord: number[] }> = [];
+    footpathCollection.features.forEach((f, idx) => {
+      const c = f.geometry?.coordinates;
+      if (!Array.isArray(c) || c.length < 2) return;
+      endpoints.push({ idx, coord: c[0] });
+      endpoints.push({ idx, coord: c[c.length - 1] });
+    });
 
-      const cosLat = Math.cos((coords[0][1] * Math.PI) / 180);
-      if (!Number.isFinite(cosLat) || Math.abs(cosLat) < 1e-5) continue;
+    const distM = (c1: number[], c2: number[], cosLat: number) => {
+      const dx = (c1[0] - c2[0]) * metresPerDegree * cosLat;
+      const dy = (c1[1] - c2[1]) * metresPerDegree;
+      return Math.hypot(dx, dy);
+    };
 
-      for (let i = 0; i < coords.length - 1; i++) {
-        const [lng1, lat1] = coords[i];
-        const [lng2, lat2] = coords[i + 1];
-        const dx = (lng2 - lng1) * metresPerDegree * cosLat;
-        const dy = (lat2 - lat1) * metresPerDegree;
-        const segLen = Math.hypot(dx, dy);
-        if (segLen < courseLength) continue;
-
-        const nx = (-dy / segLen) * halfWidth;
-        const ny = (dx / segLen) * halfWidth;
-        const steps = Math.floor(segLen / courseLength);
-
-        for (let s = 1; s < steps; s++) {
-          const t = (s * courseLength) / segLen;
-          const clng = lng1 + t * (lng2 - lng1);
-          const clat = lat1 + t * (lat2 - lat1);
-          const dlng = nx / (metresPerDegree * cosLat);
-          const dlat = ny / metresPerDegree;
-          features.push({
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [
-                [clng - dlng, clat - dlat],
-                [clng + dlng, clat + dlat],
-              ],
-            },
-          });
+    const junctionHubs: number[][] = [];
+    const visited = new Set<number>();
+    for (let i = 0; i < endpoints.length; i++) {
+      if (visited.has(i)) continue;
+      const group = [endpoints[i]];
+      visited.add(i);
+      const cosLat0 = Math.cos((endpoints[i].coord[1] * Math.PI) / 180);
+      for (let j = i + 1; j < endpoints.length; j++) {
+        if (distM(endpoints[i].coord, endpoints[j].coord, cosLat0) < 6.5) {
+          group.push(endpoints[j]);
+          visited.add(j);
         }
       }
+      if (group.length > 1) {
+        const sum = group.reduce((acc, p) => [acc[0] + p.coord[0], acc[1] + p.coord[1]], [0, 0]);
+        junctionHubs.push([sum[0] / group.length, sum[1] / group.length]);
+      }
     }
+
+    footpathCollection.features.forEach((feature) => {
+      const coords = feature.geometry?.coordinates as number[][] | undefined;
+      if (!Array.isArray(coords) || coords.length < 2) return;
+
+      const originLat = coords[0][1];
+      const cosLat = Math.cos((originLat * Math.PI) / 180);
+      if (!Number.isFinite(cosLat) || Math.abs(cosLat) < 1e-5) return;
+
+      const pts = coords.map(([lng, lat]) => ({
+        x: (lng - coords[0][0]) * metresPerDegree * cosLat,
+        y: (lat - coords[0][1]) * metresPerDegree,
+      }));
+
+      const segLengths: number[] = [];
+      const cumLengths: number[] = [0];
+      let totalLen = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+        segLengths.push(len);
+        totalLen += len;
+        cumLengths.push(totalLen);
+      }
+
+      if (totalLen < 2.0) return;
+
+      const isStartJunction = junctionHubs.some((jh) => distM(coords[0], jh, cosLat) < 6.5);
+      const isEndJunction = junctionHubs.some((jh) => distM(coords[coords.length - 1], jh, cosLat) < 6.5);
+
+      const startOffset = isStartJunction ? Math.min(3.2, totalLen * 0.4) : 0.8;
+      const endOffset = isEndJunction ? totalLen - Math.min(3.2, totalLen * 0.4) : totalLen - 0.8;
+
+      if (endOffset <= startOffset + 0.8) return;
+
+      const getStateAt = (dRaw: number) => {
+        const d = Math.max(0, Math.min(totalLen, dRaw));
+        let segIdx = segLengths.length - 1;
+        for (let i = 0; i < segLengths.length; i++) {
+          if (d <= cumLengths[i + 1] || i === segLengths.length - 1) {
+            segIdx = i;
+            break;
+          }
+        }
+        const segLen = Math.max(1e-6, segLengths[segIdx]);
+        const t = (d - cumLengths[segIdx]) / segLen;
+        const p1 = pts[segIdx];
+        const p2 = pts[segIdx + 1];
+
+        const x = p1.x + t * (p2.x - p1.x);
+        const y = p1.y + t * (p2.y - p1.y);
+        const tx = (p2.x - p1.x) / segLen;
+        const ty = (p2.y - p1.y) / segLen;
+        return { x, y, nx: -ty, ny: tx };
+      };
+
+      const toLngLat = (x: number, y: number): [number, number] => [
+        Number((coords[0][0] + x / (metresPerDegree * cosLat)).toFixed(7)),
+        Number((coords[0][1] + y / metresPerDegree).toFixed(7)),
+      ];
+
+      let courseIndex = 0;
+      for (let d = startOffset; d <= endOffset; d += courseLength) {
+        const state = getStateAt(d);
+
+        // 1. Transverse joint
+        features.push({
+          type: 'Feature',
+          properties: { type: 'course' },
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              toLngLat(state.x + state.nx * halfWidth, state.y + state.ny * halfWidth),
+              toLngLat(state.x - state.nx * halfWidth, state.y - state.ny * halfWidth),
+            ],
+          },
+        });
+
+        // 2. Longitudinal joints: running-bond stagger between courses
+        const nextD = Math.min(endOffset, d + courseLength);
+        if (nextD - d > 0.4) {
+          const nextState = getStateAt(nextD);
+          const offsetFraction = courseIndex % 2 === 0 ? 0 : 0.5;
+          for (let b = 1; b < numBricksAcross; b++) {
+            const u = -halfWidth + ((b + offsetFraction) / numBricksAcross) * (2 * halfWidth);
+            if (u > -halfWidth + 0.25 && u < halfWidth - 0.25) {
+              features.push({
+                type: 'Feature',
+                properties: { type: 'head' },
+                geometry: {
+                  type: 'LineString',
+                  coordinates: [
+                    toLngLat(state.x + state.nx * u, state.y + state.ny * u),
+                    toLngLat(nextState.x + nextState.nx * u, nextState.y + nextState.ny * u),
+                  ],
+                },
+              });
+            }
+          }
+        }
+        courseIndex++;
+      }
+    });
+
     return { type: 'FeatureCollection', features };
   }
 
@@ -541,28 +688,68 @@ export class CampusMapEngine {
       paint: { 'icon-opacity': 0.85 },
     });
 
-    // Active route source & layers
-    m.addSource('active-route', { type: 'geojson', data: EMPTY_FC as any });
+    // Exact original route layers from js/map.js (addRouteLayers)
+    for (const id of [
+      'route-main',
+      'route-casing',
+      'route-rim',
+      'route-alternate',
+      'route-closed',
+      'route-connectors',
+      'route-connector-dots',
+      'route-moving-dots',
+    ]) {
+      m.addSource(id, { type: 'geojson', data: EMPTY_FC as any, lineMetrics: true });
+    }
+
     m.addLayer({
-      id: 'active-route-casing',
+      id: 'route-alternate-line',
       type: 'line',
-      source: 'active-route',
+      source: 'route-alternate',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#ffffff', 'line-width': 9, 'line-opacity': 0.9 },
+      paint: {
+        'line-color': '#94a3b8',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 3, 14, 4.5, 16, 6, 18, 8],
+        'line-opacity': 0.75,
+        'line-dasharray': [0, 2.8],
+      },
     });
     m.addLayer({
-      id: 'active-route-line',
+      id: 'route-closed-line',
       type: 'line',
-      source: 'active-route',
+      source: 'route-closed',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#2373f4', 'line-width': 5.5, 'line-opacity': 0.95 },
+      paint: {
+        'line-color': '#ef4444',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 3, 14, 4.5, 16, 6, 18, 8],
+        'line-opacity': 0.9,
+        'line-dasharray': [2, 2.6],
+      },
     });
     m.addLayer({
-      id: 'active-route-dash',
-      type: 'line',
-      source: 'active-route',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#ffffff', 'line-width': 2.5, 'line-dasharray': [0, 3, 2], 'line-opacity': 0.9 },
+      id: 'route-connector-dots',
+      type: 'circle',
+      source: 'route-connector-dots',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 1.4, 14, 1.6, 16, 1.8, 18, 2.2, 20, 2.8],
+        'circle-color': '#ffffff',
+        'circle-stroke-width': 0.6,
+        'circle-stroke-color': 'rgba(15, 23, 42, 0.75)',
+      },
+    });
+    m.addLayer({
+      id: 'route-moving-dots',
+      type: 'circle',
+      source: 'route-moving-dots',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 2.4, 14, 3.4, 16, 4.8, 18, 6.4, 20, 8.0],
+        'circle-color': '#2373f4',
+        'circle-opacity': 0.95,
+      },
+    });
+
+    m.on('zoomend', () => {
+      if (this.currentConnectors.length > 0) this.renderConnectorDots();
     });
 
     const handleNetClick = (featureType: string) => (e: maplibregl.MapLayerMouseEvent) => {
@@ -711,14 +898,16 @@ export class CampusMapEngine {
         e.preventDefault();
       }
     });
-    window.addEventListener('mousemove', (e) => {
+    this.onWindowMouseMove = (e: MouseEvent) => {
       if (!rotating || !this.map) return;
       this.map.setBearing(startBearing + (e.clientX - startX) * 0.45);
       this.map.setPitch(Math.max(0, Math.min(85, startPitch - (e.clientY - startY) * 0.35)));
-    });
-    window.addEventListener('mouseup', () => {
+    };
+    this.onWindowMouseUp = () => {
       rotating = false;
-    });
+    };
+    window.addEventListener('mousemove', this.onWindowMouseMove);
+    window.addEventListener('mouseup', this.onWindowMouseUp);
   }
 
   private startLocationTracking() {
@@ -801,76 +990,171 @@ export class CampusMapEngine {
     this.renderLocationMarkers();
   }
 
+  private scheduleMarkerRender() {
+    if (this.markerRenderRaf !== null) return;
+    this.markerRenderRaf = requestAnimationFrame(() => {
+      this.markerRenderRaf = null;
+      this.renderLocationMarkers();
+    });
+  }
+
+  private updateMarkerLabelVisibility() {
+    if (!this.map) return;
+    const showLabels = this.map.getZoom() >= 15.0;
+    const container = this.map.getContainer();
+    if (container) {
+      container.classList.toggle('show-poi-labels', showLabels);
+      container.classList.toggle('hide-poi-labels', !showLabels);
+    }
+  }
+
   renderLocationMarkers() {
     if (!this.map || !this.mapReady) return;
     for (const m of this.markers) m.remove();
     this.markers = [];
 
     const zoom = this.map.getZoom();
-    const groups = getCampusGroups();
-    const locations = getAllCampusLocations();
+    const bounds = this.map.getBounds();
+    const boundaryCoords = this.getBoundaryCoordinates();
+    const allLocations = getAllCampusLocations();
 
-    const filteredLocs = locations.filter((loc) => {
-      if (loc.isPerson) return false;
+    const filteredLocs = allLocations.filter((loc) => {
+      const c = getLocationCoords(loc);
+      if (!c) return false;
+      const isInCampus = boundaryCoords.length ? isPointInPolygon(c, boundaryCoords) : true;
+      if (!isInCampus) return false;
+      const isRev = this.revealedIds.has(loc.id) || this.selectedLocationId === loc.id;
+      if (loc.visibleFromZoom) {
+        const zoomThreshold = loc.id?.startsWith('tuck-shop-') ? 17.0 : Math.min(loc.visibleFromZoom, 18.5);
+        const inBounds = bounds ? bounds.getWest() <= c[1] && c[1] <= bounds.getEast() && bounds.getSouth() <= c[0] && c[0] <= bounds.getNorth() : true;
+        if (!isRev && (zoom < zoomThreshold || !inBounds)) return false;
+      }
       if (this.filterCategory !== 'all' && (loc.category || '').toLowerCase() !== this.filterCategory.toLowerCase()) {
         return false;
       }
-      return Boolean(getLocationCoords(loc));
+      return true;
     });
 
-    // At far zoom, show clean campus zone clusters + revealed pins
-    if (zoom < 16.5 && this.filterCategory === 'all') {
-      for (const g of groups) {
-        if (!g.centerCoords) continue;
-        const catClass = getCategoryClass(g.category);
-        const count = g.blocks?.length || 1;
+    // Exact 3-level zoom clustering from js/map.js
+    const isCloseZoom = zoom >= 17.0;
+    const isMediumZoom = zoom >= 15.6 && zoom < 17.0;
+    const isCentralZoneMember = (loc: CampusLocation) =>
+      (loc.groupId === 'cse-dept' && !loc.visibleFromZoom) ||
+      loc.id === 'central-library' ||
+      loc.id === 'shanti-devi-mittal-auditorium';
+    const isResidentialMember = (loc: CampusLocation) =>
+      loc.groupId === 'residential-area' || loc.groupId === 'girls-residential-area' || loc.category === 'hostels';
+
+    const cseLocs = filteredLocs.filter(isCentralZoneMember);
+    const resLocs = filteredLocs.filter(isResidentialMember);
+    const otherLocs = filteredLocs.filter((l) => !isCentralZoneMember(l) && !isResidentialMember(l));
+
+    type RenderItem = {
+      isCluster: boolean;
+      coord: LatLng;
+      title: string;
+      fullTitle?: string;
+      count?: number;
+      category: string;
+      priority: number;
+      loc?: CampusLocation;
+      bounds?: [[number, number], [number, number]];
+    };
+
+    const items: RenderItem[] = [];
+    const getBoundsFor = (pts: LatLng[]): [[number, number], [number, number]] => {
+      const lats = pts.map((p) => p[0]);
+      const lngs = pts.map((p) => p[1]);
+      return [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]];
+    };
+
+    if (!isCloseZoom && cseLocs.length > 0) {
+      const revealedCse = cseLocs.filter((l) => this.revealedIds.has(l.id) || l.id === this.selectedLocationId);
+      const unrevealedCse = cseLocs.filter((l) => !this.revealedIds.has(l.id) && l.id !== this.selectedLocationId);
+      revealedCse.forEach((loc) => items.push({ isCluster: false, coord: getLocationCoords(loc)!, title: loc.name, category: loc.category || 'academics', priority: 100, loc }));
+      if (unrevealedCse.length > 0) {
+        if (isMediumZoom && zoom >= 16.3) {
+          const north = unrevealedCse.filter((l) => ['block-25', 'block-26', 'block-27', 'block-28'].includes(l.id));
+          const south = unrevealedCse.filter((l) => !['block-25', 'block-26', 'block-27', 'block-28'].includes(l.id));
+          if (north.length > 0) items.push({ isCluster: true, coord: [31.25263, 75.7031], title: 'Blocks 25–28 (CSE)', fullTitle: 'School of CSE (Blocks 25 to 28)', count: north.length, category: 'academics', priority: 45, bounds: getBoundsFor(north.map((l) => getLocationCoords(l)!)) });
+          if (south.length > 0) items.push({ isCluster: true, coord: [31.25193, 75.70435], title: 'Blocks 31–38 (CSE & Library)', fullTitle: 'School of CSE, Central Library & Auditorium (Blocks 31 to 38)', count: south.length, category: 'academics', priority: 45, bounds: getBoundsFor(south.map((l) => getLocationCoords(l)!)) });
+        } else {
+          items.push({ isCluster: true, coord: [31.25227, 75.7039], title: 'CSE Blocks', fullTitle: 'School of Computer Science & Engineering, Central Library & Auditorium', count: unrevealedCse.length, category: 'academics', priority: 45, bounds: getBoundsFor(unrevealedCse.map((l) => getLocationCoords(l)!)) });
+        }
+      }
+    } else {
+      cseLocs.forEach((loc) => {
+        const isSel = loc.id === this.selectedLocationId || this.revealedIds.has(loc.id);
+        const pri = isSel ? 100 : loc.id === 'central-library' || loc.id === 'shanti-devi-mittal-auditorium' ? 60 : 25;
+        items.push({ isCluster: false, coord: getLocationCoords(loc)!, title: loc.name, category: loc.category || 'academics', priority: pri, loc });
+      });
+    }
+
+    if (!isCloseZoom && this.filterCategory === 'all' && resLocs.length > 0) {
+      const revealedRes = resLocs.filter((l) => this.revealedIds.has(l.id) || l.id === this.selectedLocationId);
+      const unrevealedRes = resLocs.filter((l) => !this.revealedIds.has(l.id) && l.id !== this.selectedLocationId);
+      revealedRes.forEach((loc) => items.push({ isCluster: false, coord: getLocationCoords(loc)!, title: loc.name, category: loc.category || 'hostels', priority: 100, loc }));
+      if (unrevealedRes.length > 0) {
+        const girls = unrevealedRes.filter((l) => l.groupId === 'girls-residential-area' || l.id.startsWith('gh-') || l.id.startsWith('gs-'));
+        const boys = unrevealedRes.filter((l) => !girls.includes(l));
+        if (boys.length > 0) items.push({ isCluster: true, coord: [31.249742, 75.703481], title: 'Boys Hostels & Studios', fullTitle: 'Campus Residential Area (Boys Hostels, Studios & Apartments)', count: boys.length, category: 'hostels', priority: 45, bounds: getBoundsFor(boys.map((l) => getLocationCoords(l)!)) });
+        if (girls.length > 0) items.push({ isCluster: true, coord: [31.2568, 75.7049], title: 'Girls Hostels & Studios', fullTitle: 'Girls Residential Area (GH Hostels & GS Studios)', count: girls.length, category: 'hostels', priority: 45, bounds: getBoundsFor(girls.map((l) => getLocationCoords(l)!)) });
+      }
+    } else {
+      resLocs.forEach((loc) => {
+        const isSel = loc.id === this.selectedLocationId || this.revealedIds.has(loc.id);
+        items.push({ isCluster: false, coord: getLocationCoords(loc)!, title: loc.name, category: loc.category || 'hostels', priority: isSel ? 100 : 25, loc });
+      });
+    }
+
+    otherLocs.forEach((loc) => {
+      const isSel = loc.id === this.selectedLocationId || this.revealedIds.has(loc.id);
+      let pri = 20;
+      if (['uni-health-center', 'sh-baldevraj-mittal-auditorium', 'unipolis', 'unimall', 'sports-complex', 'block-29', 'mittal-school-of-business', 'division-of-student-relationship'].includes(loc.id)) pri = 60;
+      else if (loc.id.startsWith('main-gate')) pri = 50;
+      else if (loc.id.startsWith('tuck-shop-')) pri = 35;
+      else if (loc.visibleFromZoom) pri = 5;
+      if (isSel) pri = 100;
+      items.push({ isCluster: false, coord: getLocationCoords(loc)!, title: loc.name, category: loc.category || 'others', priority: pri, loc });
+    });
+
+    items.sort((a, b) => b.priority - a.priority);
+    const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+    for (const item of items) {
+      if (item.isCluster) {
+        const catClass = getCategoryClass(item.category);
         const wrap = document.createElement('div');
         wrap.className = 'campus-pin-wrapper';
         const cluster = document.createElement('div');
         cluster.className = `custom-campus-cluster cluster-${catClass}`;
-        cluster.innerHTML = `
-          <div class="cluster-pill">
-            <div class="cluster-icon">${getCategorySvg(g.category)}</div>
-            <span class="cluster-title">${g.name}</span>
-            ${count > 1 ? `<span class="cluster-count">${count}</span>` : ''}
-          </div>
-        `;
+        cluster.title = `${item.fullTitle || item.title} (${item.count || 0} Buildings)`;
+        cluster.innerHTML = `<div class="cluster-pill"><div class="cluster-icon">${getCategorySvg(item.category)}</div><span class="cluster-title">${item.title}</span><span class="cluster-count">${item.count || 0}</span></div>`;
         cluster.addEventListener('click', (e) => {
           e.stopPropagation();
           this.justClickedMarker = true;
           this.lastMarkerClickTime = Date.now();
-          setTimeout(() => { this.justClickedMarker = false; }, 100);
-          this.callbacks.onSelectGroup?.(g);
+          setTimeout(() => { this.justClickedMarker = false; }, 400);
+          if (item.bounds) {
+            this.map!.fitBounds(item.bounds, { maxZoom: 17.5, duration: 850, padding: 60 });
+          } else {
+            this.map!.flyTo({ center: [item.coord[1], item.coord[0]], zoom: 17.5, duration: 850 });
+          }
         });
         wrap.appendChild(cluster);
-        this.markers.push(
-          new maplibregl.Marker({ element: wrap, anchor: 'center' })
-            .setLngLat([g.centerCoords[1], g.centerCoords[0]])
-            .addTo(this.map!),
-        );
+        this.markers.push(new maplibregl.Marker({ element: wrap, anchor: 'center' }).setLngLat([item.coord[1], item.coord[0]]).addTo(this.map!));
+      } else if (item.loc) {
+        const isSel = item.loc.id === this.selectedLocationId || this.revealedIds.has(item.loc.id);
+        const pt = this.map.project([item.coord[1], item.coord[0]]);
+        const labelW = Math.max(70, item.title.length * 7 + 34);
+        const box = { x1: pt.x - labelW / 2, y1: pt.y - 38, x2: pt.x + labelW / 2, y2: pt.y };
+        const collides = !isSel && placedBoxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
+        if (!collides) placedBoxes.push(box);
+        this.mountLocationMarker(item.loc, collides);
       }
-
-      // Still show revealed/selected individual location pins
-      for (const loc of filteredLocs) {
-        if (loc.id !== this.selectedLocationId && !this.revealedIds.has(loc.id)) continue;
-        this.mountLocationMarker(loc, false);
-      }
-      return;
     }
 
-    // Close zoom: individual building pins with screen-space collision avoidance
-    const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    for (const loc of filteredLocs) {
-      const coords = getLocationCoords(loc);
-      if (!coords) continue;
-      const isSelected = loc.id === this.selectedLocationId || this.revealedIds.has(loc.id);
-      const pt = this.map.project([coords[1], coords[0]]);
-      const labelW = Math.max(70, (loc.name || '').length * 7 + 34);
-      const box = { x1: pt.x - labelW / 2, y1: pt.y - 38, x2: pt.x + labelW / 2, y2: pt.y };
-      const collides = !isSelected && placedBoxes.some((b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
-      if (!collides) placedBoxes.push(box);
-      this.mountLocationMarker(loc, collides);
-    }
+    this.updateMarkerLabelVisibility();
   }
 
   private mountLocationMarker(loc: CampusLocation, iconOnly: boolean) {
@@ -883,6 +1167,7 @@ export class CampusMapEngine {
 
     const wrap = document.createElement('div');
     wrap.className = 'campus-pin-wrapper';
+    wrap.style.zIndex = String(isSelected || isRevealed ? 1000 : 0);
     const pin = document.createElement('div');
     pin.className = `custom-campus-pin pin-${catClass}${iconOnly ? ' pin-icon-only' : ''}${isSelected ? ' selected' : ''}${isRevealed ? ' revealed' : ''}`;
     pin.innerHTML = `
@@ -916,101 +1201,215 @@ export class CampusMapEngine {
     }
 
     this.clearRoute();
-    const src = this.map.getSource('active-route') as maplibregl.GeoJSONSource | undefined;
-    if (src && route.path.length >= 2) {
-      src.setData({
-        type: 'FeatureCollection',
-        features: [
-          {
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: route.path.map(([lat, lng]) => [lng, lat]),
-            },
-          },
-        ],
-      } as any);
-      this.map.setPaintProperty('active-route-line', 'line-color', route.mode === 'drive' ? '#f97316' : '#2373f4');
-      this.startRouteDashAnimation();
+    const validPath = route.path.filter(
+      (pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]),
+    );
+    if (validPath.length < 2) return;
+
+    // Use exact off-road connectors & road-entry junctions computed by CampusRoadGraph.findPath
+    this.currentConnectors = Array.isArray(route.connectors) ? route.connectors : [];
+    this.renderConnectorDots();
+
+    const roadPath =
+      Array.isArray(route.roadPath) && route.roadPath.length >= 2 ? route.roadPath : validPath;
+    const closedSrc = this.map.getSource('route-closed') as maplibregl.GeoJSONSource | undefined;
+    if (closedSrc) {
+      const closed = (route.closedPathCoords || []).filter((p) => Array.isArray(p) && p.length >= 2);
+      closedSrc.setData(
+        (closed.length >= 2
+          ? {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: {},
+                  geometry: { type: 'LineString', coordinates: closed.map(([lat, lng]) => [lng, lat]) },
+                },
+              ],
+            }
+          : EMPTY_FC) as any,
+      );
+    }
+    this.startRouteDashAnimation(roadPath, '#2373f4');
+
+    // Road network transition junction dots (exact match to js/map.js)
+    for (const j of route.junctions || []) {
+      if (!Array.isArray(j) || j.length < 2) continue;
+      const el = document.createElement('div');
+      el.className = 'route-junction-icon';
+      el.innerHTML = '<div class="route-junction-dot"></div>';
+      this.routeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([j[1], j[0]]).addTo(this.map));
     }
 
     // Origin marker
-    if (route.path.length > 0) {
-      const [lat, lng] = route.path[0];
+    if (validPath.length > 0) {
+      const [lat, lng] = validPath[0];
       const el = document.createElement('div');
       el.className = 'map-route-marker-icon';
-      el.innerHTML = `<div class="map-route-marker start-route-marker"><div class="origin-ring-dot"></div><span class="route-marker-pill origin-pill">${originName}</span></div>`;
+      el.innerHTML = `<div class="map-route-marker start-route-marker"><div class="origin-ring-dot"></div><div class="route-marker-pill origin-pill">${originName}</div></div>`;
       this.routeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lng, lat]).addTo(this.map));
     }
 
     // Intermediate stop markers
-    for (const s of stops) {
+    stops.forEach((s, idx) => {
       const el = document.createElement('div');
       el.className = 'map-route-marker-icon';
-      el.innerHTML = `<div class="map-route-marker stop-route-marker"><div class="stop-dot-marker"></div><span class="route-marker-pill stop-pill">${s.name}</span></div>`;
-      this.routeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([s.coords[1], s.coords[0]]).addTo(this.map));
-    }
+      el.innerHTML = `<div class="map-route-marker stop-route-marker"><div class="stop-dot-marker">${idx + 1}</div><div class="route-marker-pill stop-pill">${s.name}</div></div>`;
+      this.routeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([s.coords[1], s.coords[0]]).addTo(this.map!));
+    });
 
     // Destination marker
-    if (route.path.length > 1) {
-      const [lat, lng] = route.path[route.path.length - 1];
+    if (validPath.length > 1) {
+      const [lat, lng] = validPath[validPath.length - 1];
       const el = document.createElement('div');
       el.className = 'map-route-marker-icon';
       el.innerHTML = `
         <div class="map-route-marker dest-route-marker">
           <div class="dest-pin-svg-wrap">
-            <svg viewBox="0 0 24 30" fill="none"><path d="M12 0C5.37 0 0 5.37 0 12C0 21 12 30 12 30C12 30 24 21 24 12C24 5.37 18.63 0 12 0Z" fill="#dc2626"/><circle cx="12" cy="11" r="4.5" fill="#fff"/></svg>
+            <svg width="24" height="30" viewBox="0 0 24 30" fill="none"><path d="M12 0C5.37 0 0 5.37 0 12C0 21 12 30 12 30C12 30 24 21 24 12C24 5.37 18.63 0 12 0Z" fill="#DC2626"/><circle cx="12" cy="11" r="4.5" fill="#FFFFFF"/></svg>
           </div>
-          <span class="route-marker-pill dest-pill">${destName}</span>
+          <div class="route-marker-pill dest-pill">${destName}</div>
         </div>`;
       this.routeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lng, lat]).addTo(this.map));
     }
 
     // Fit map to route
-    if (route.path.length >= 2) {
-      const bounds = new maplibregl.LngLatBounds();
-      for (const [lat, lng] of route.path) bounds.extend([lng, lat]);
-      this.map.fitBounds(bounds, { padding: { top: 130, right: 60, bottom: 260, left: 60 }, maxZoom: 18.2, duration: 700 });
-    }
+    const bounds = new maplibregl.LngLatBounds();
+    for (const [lat, lng] of roadPath) bounds.extend([lng, lat]);
+    this.map.fitBounds(bounds, { padding: 80, maxZoom: 17.5, duration: 700 });
   }
 
-  private startRouteDashAnimation() {
+  private renderConnectorDots() {
+    if (!this.map || !this.mapReady) return;
+    const src = this.map.getSource('route-connector-dots') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    if (this.currentConnectors.length === 0) {
+      src.setData(EMPTY_FC as any);
+      return;
+    }
+
+    const currentZoom = this.map.getZoom();
+    const dotSpacing = Math.max(2.0, 5.6 * Math.pow(2, Math.max(0, 16.5 - currentZoom)));
+    const features: Array<{ type: 'Feature'; properties: Record<string, never>; geometry: { type: 'Point'; coordinates: [number, number] } }> = [];
+
+    for (const conn of this.currentConnectors) {
+      if (!conn || conn.length < 2) continue;
+      const p1 = conn[0];
+      const p2 = conn[conn.length - 1];
+      const dLat = (p2[0] - p1[0]) * 111320;
+      const dLng = (p2[1] - p1[1]) * 111320 * Math.cos((p1[0] * Math.PI) / 180);
+      const dist = Math.hypot(dLat, dLng);
+      if (dist < 0.5) continue;
+
+      for (let d = 0; d <= dist; d += dotSpacing) {
+        const t = d / dist;
+        features.push({
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'Point', coordinates: [p1[1] + t * (p2[1] - p1[1]), p1[0] + t * (p2[0] - p1[0])] },
+        });
+      }
+      if (dist % dotSpacing > dotSpacing * 0.35) {
+        features.push({
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'Point', coordinates: [p2[1], p2[0]] },
+        });
+      }
+    }
+    src.setData({ type: 'FeatureCollection', features } as any);
+  }
+
+  private startRouteDashAnimation(path: LatLng[], color = '#2373f4') {
     this.stopRouteDashAnimation();
-    const seq = [
-      [0, 3, 2],
-      [0.5, 3, 1.5],
-      [1, 3, 1],
-      [1.5, 3, 0.5],
-      [2, 3, 0],
-    ];
-    let last = 0;
-    const step = (ts: number) => {
-      if (ts - last > 120) {
-        last = ts;
-        this.dashStep = (this.dashStep + 1) % seq.length;
-        if (this.map?.getLayer('active-route-dash')) {
-          this.map.setPaintProperty('active-route-dash', 'line-dasharray', seq[this.dashStep]);
+    if (!this.map || !this.mapReady || path.length < 2) return;
+
+    if (this.map.getLayer('route-moving-dots')) {
+      this.map.setPaintProperty('route-moving-dots', 'circle-color', color);
+      this.map.setLayoutProperty('route-moving-dots', 'visibility', 'visible');
+    }
+
+    const cum = [0];
+    let totalDist = 0;
+    for (let i = 0; i < path.length - 1; i++) {
+      const p1 = path[i];
+      const p2 = path[i + 1];
+      const dLat = (p2[0] - p1[0]) * 111320;
+      const dLng = (p2[1] - p1[1]) * 111320 * Math.cos((p1[0] * Math.PI) / 180);
+      totalDist += Math.hypot(dLat, dLng);
+      cum.push(totalDist);
+    }
+    if (totalDist < 4) return;
+
+    const getPointAt = (d: number): LatLng => {
+      if (d <= 0) return path[0];
+      if (d >= totalDist) return path[path.length - 1];
+      for (let i = 0; i < cum.length - 1; i++) {
+        if (d >= cum[i] && d <= cum[i + 1]) {
+          const seg = cum[i + 1] - cum[i];
+          const t = seg > 0 ? (d - cum[i]) / seg : 0;
+          return [path[i][0] + t * (path[i + 1][0] - path[i][0]), path[i][1] + t * (path[i + 1][1] - path[i][1])];
         }
       }
-      this.dashAnimFrame = requestAnimationFrame(step);
+      return path[path.length - 1];
     };
-    this.dashAnimFrame = requestAnimationFrame(step);
+
+    let startTime: number | null = null;
+    let lastRenderTime = 0;
+    const fpsInterval = 50; // Smooth ~20 fps flow with zero zoom/pan stutter
+
+    const animate = (timestamp: number) => {
+      if (!this.hasActiveRoutePreview || !this.map) {
+        this.dashAnimFrame = null;
+        return;
+      }
+      if (timestamp - lastRenderTime >= fpsInterval) {
+        lastRenderTime = timestamp;
+        if (!startTime) startTime = timestamp;
+        const elapsedSec = (timestamp - startTime) / 1000;
+        const currentZoom = this.map.getZoom();
+        const dotSpacing = Math.max(12, 16 * Math.pow(2, Math.max(0, 16.5 - currentZoom)));
+        const speedMps = dotSpacing * 0.95;
+        const offset = (elapsedSec * speedMps) % dotSpacing;
+
+        const features = [];
+        for (let d = offset; d < totalDist; d += dotSpacing) {
+          const pt = getPointAt(d);
+          features.push({
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'Point', coordinates: [pt[1], pt[0]] },
+          });
+        }
+        const src = this.map.getSource('route-moving-dots') as maplibregl.GeoJSONSource | undefined;
+        src?.setData({ type: 'FeatureCollection', features } as any);
+      }
+      this.dashAnimFrame = requestAnimationFrame(animate);
+    };
+
+    this.hasActiveRoutePreview = true;
+    this.dashAnimFrame = requestAnimationFrame(animate);
   }
 
   private stopRouteDashAnimation() {
+    this.hasActiveRoutePreview = false;
     if (this.dashAnimFrame) {
       cancelAnimationFrame(this.dashAnimFrame);
       this.dashAnimFrame = null;
     }
+    const src = this.map?.getSource('route-moving-dots') as maplibregl.GeoJSONSource | undefined;
+    src?.setData(EMPTY_FC as any);
   }
 
   clearRoute() {
+    this.currentConnectors = [];
     this.stopRouteDashAnimation();
     for (const m of this.routeMarkers) m.remove();
     this.routeMarkers = [];
-    const src = this.map?.getSource('active-route') as maplibregl.GeoJSONSource | undefined;
-    src?.setData(EMPTY_FC as any);
+    for (const id of ['route-main', 'route-casing', 'route-rim', 'route-alternate', 'route-closed', 'route-connectors', 'route-connector-dots', 'route-moving-dots']) {
+      const src = this.map?.getSource(id) as maplibregl.GeoJSONSource | undefined;
+      src?.setData(EMPTY_FC as any);
+    }
   }
 
   flyTo(coords: LatLng, zoom = 18) {
@@ -1055,6 +1454,10 @@ export class CampusMapEngine {
 
   destroy() {
     this.stopRouteDashAnimation();
+    if (this.markerRenderRaf !== null) {
+      cancelAnimationFrame(this.markerRenderRaf);
+      this.markerRenderRaf = null;
+    }
     if (this.locationWatchId !== null) {
       navigator.geolocation?.clearWatch(this.locationWatchId);
       this.locationWatchId = null;
@@ -1062,6 +1465,8 @@ export class CampusMapEngine {
     this.resizeObserver?.disconnect();
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('orientationchange', this.onWindowResize);
+    if (this.onWindowMouseMove) window.removeEventListener('mousemove', this.onWindowMouseMove);
+    if (this.onWindowMouseUp) window.removeEventListener('mouseup', this.onWindowMouseUp);
     for (const m of this.markers) m.remove();
     for (const m of this.routeMarkers) m.remove();
     this.userMarker?.remove();

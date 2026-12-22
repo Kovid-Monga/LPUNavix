@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Layers, MapPin, Search, Settings, Shield, SlidersHorizontal, X } from 'lucide-react';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { useAdminBlocks } from '@/context/AdminBlocksContext';
 import { searchCampus } from '@/services/campusData';
@@ -22,7 +21,7 @@ export function Topbar() {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const suggestions = useMemo(() => {
-    if (!focused && !searchQuery.trim()) return [];
+    if (!focused || !searchQuery.trim()) return [];
     return searchCampus(searchQuery, filters.category);
   }, [focused, searchQuery, filters.category]);
 
@@ -39,104 +38,125 @@ export function Topbar() {
   if (routePreviewOpen || activeNavRunning) return null;
 
   return (
-    <header className="absolute top-[64px] md:top-4 left-3 right-3 md:left-5 md:right-5 z-20 pointer-events-none">
-      <div className="flex items-center justify-between gap-3">
-        <div ref={wrapRef} className="relative w-full md:max-w-[440px] pointer-events-auto">
-          <div className="flex items-center gap-2 bg-surface-glass backdrop-blur-md border border-line-light rounded-2xl px-3.5 h-[48px] shadow-md focus-within:border-line-focus transition-colors">
-            <Search className="w-[18px] h-[18px] text-ink-muted shrink-0" />
+    <header className="app-topbar">
+      <div className="topbar-main-row">
+        <div ref={wrapRef} className="search-container">
+          <div className="search-input-wrapper">
+            <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
             <input
               id="global-search-input"
+              className="search-input"
               type="search"
+              name="campus_global_query"
               value={searchQuery}
               onFocus={() => setFocused(true)}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by building, department, hostel, venue..."
               autoComplete="off"
-              className="flex-1 bg-transparent border-0 outline-none text-[13.5px] text-ink-primary placeholder:text-ink-muted"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              data-lpignore="true"
+              data-form-type="other"
             />
-            {searchQuery && (
-              <button
-                type="button"
-                title="Clear"
-                onClick={() => setSearchQuery('')}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-ink-secondary hover:bg-pill"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
             <button
+              id="search-clear-btn"
               type="button"
+              className={`search-clear-btn${searchQuery ? ' visible' : ''}`}
+              title="Clear"
+              onClick={() => setSearchQuery('')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+            <button
+              id="search-filter-btn"
+              type="button"
+              className={`search-filter-btn${filters.category !== 'all' ? ' has-active-filter' : ''}`}
               title="Search Filters"
               onClick={() => openPanel('search-filter-panel')}
-              className="relative w-8 h-8 rounded-xl flex items-center justify-center text-ink-primary hover:bg-pill transition-colors"
             >
-              <SlidersHorizontal className="w-[17px] h-[17px]" />
-              {filters.category !== 'all' && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-brand-primary" />
-              )}
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="4" y1="21" x2="4" y2="14"></line>
+                <line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line>
+                <line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line>
+                <line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
+              </svg>
             </button>
           </div>
 
-          {focused && suggestions.length > 0 && (
-            <div className="mt-2 max-h-[340px] overflow-y-auto glass-panel rounded-2xl p-1.5 animate-fade-in">
-              {suggestions.map((item) => (
-                <button
-                  key={`${item.kind}-${item.id}`}
-                  type="button"
-                  onClick={() => {
-                    setFocused(false);
-                    setSearchQuery(item.name);
-                    if (item.kind === 'group' && item.group) {
-                      showGroupDetails(item.group);
-                    } else if (item.location) {
-                      showLocationDetails(item.location, true, 'minimized');
-                    }
-                  }}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left hover:bg-pill transition-colors"
-                >
-                  <div className="w-8 h-8 rounded-full bg-pill text-brand-primary flex items-center justify-center shrink-0">
-                    {item.kind === 'group' ? <Layers className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-semibold text-ink-primary truncate">{item.name}</div>
-                    <div className="text-[11px] text-ink-secondary truncate">{item.subtitle}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
+          <div
+            id="search-suggestions"
+            className={`search-suggestions-panel${focused && suggestions.length > 0 ? ' active' : ''}`}
+          >
+            {suggestions.map((item) => (
+              <div
+                key={`${item.kind}-${item.id}`}
+                className="suggestion-item"
+                onClick={() => {
+                  setFocused(false);
+                  setSearchQuery(item.name);
+                  if (item.kind === 'group' && item.group) {
+                    showGroupDetails(item.group);
+                  } else if (item.location) {
+                    showLocationDetails(item.location, true, 'minimized');
+                  }
+                }}
+              >
+                <div className="suggestion-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                    <circle cx="12" cy="10" r="3"></circle>
+                  </svg>
+                </div>
+                <div className="suggestion-info">
+                  <span className="suggestion-title">{item.name}</span>
+                  <span className="suggestion-sub">{item.subtitle}</span>
+                </div>
+                <span className="suggestion-type">{item.category}</span>
+              </div>
+            ))}
+          </div>
         </div>
 
-        <div className="hidden md:flex items-center gap-2 pointer-events-auto">
+        <div className="topbar-actions">
           <button
+            id="desktop-admin-btn"
             type="button"
-            onClick={openAdminPortal}
+            className={`topbar-btn admin-btn${isAdmin ? ' is-admin' : ''}`}
             title="Admin Portal"
-            className={`flex items-center gap-2 h-[44px] px-4 rounded-2xl text-[13px] font-semibold border shadow-md backdrop-blur-md transition-all ${
-              isAdmin
-                ? 'bg-emerald-600 text-white border-emerald-500'
-                : 'bg-surface-glass text-ink-primary border-line-light hover:bg-pill'
-            }`}
+            onClick={openAdminPortal}
           >
-            <Shield className="w-[17px] h-[17px]" />
-            <span>{isAdmin ? 'Admin Active' : 'Admin'}</span>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <span className="admin-btn-label">{isAdmin ? 'Admin' : 'Admin'}</span>
           </button>
           <button
             type="button"
-            onClick={() => switchView('settings')}
+            className="topbar-btn"
             title="Settings & Preferences"
-            className="w-[44px] h-[44px] rounded-2xl flex items-center justify-center bg-surface-glass text-ink-primary border border-line-light shadow-md backdrop-blur-md hover:bg-pill transition-colors"
-          >
-            <Settings className="w-[18px] h-[18px]" />
-          </button>
-          <button
-            type="button"
             onClick={() => switchView('settings')}
-            title="Settings & Profile"
-            className="w-[44px] h-[44px] rounded-2xl flex items-center justify-center bg-brand-primary text-ink-inverse font-bold text-[13px] shadow-md"
           >
-            LP
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
           </button>
+          <div className="user-avatar-btn" title="Settings & Profile" onClick={() => switchView('settings')}>
+            <div className="user-avatar-img">JD</div>
+          </div>
         </div>
       </div>
     </header>

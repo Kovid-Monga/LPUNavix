@@ -1,111 +1,77 @@
-import { LocateFixed, LogOut, MapPinOff, Shield, X } from 'lucide-react';
 import { useAdminBlocks } from '@/context/AdminBlocksContext';
 
 export function AdminPanelModal() {
-  const {
-    panelModalOpen,
-    closePanelModal,
-    adminUsername,
-    plottingMode,
-    togglePlottingMode,
-    logout,
-    blocks,
-    focusBlock,
-    openManageBlock,
-  } = useAdminBlocks();
-
-  if (!panelModalOpen) return null;
+  const { panelModalOpen, closePanelModal, plottingMode, togglePlottingMode, logout, blocks, focusBlock, openManageBlock } =
+    useAdminBlocks();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-      <div className="w-full max-w-[460px] max-h-[80vh] flex flex-col bg-surface border border-line-light rounded-3xl overflow-hidden shadow-xl">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-line-light">
-          <div className="flex items-center gap-2">
-            <Shield className="w-5 h-5 text-emerald-600" />
+    <>
+      <div
+        id="admin-plot-floating-bar"
+        className={`admin-plot-floating-bar${plottingMode ? ' active' : ''}`}
+      >
+        <span>🚧 <strong>Block Mode Active:</strong> Click any road or footpath on the map</span>
+        <button className="admin-plot-bar-btn" type="button" onClick={togglePlottingMode}>
+          Exit Mode
+        </button>
+      </div>
+
+      <div id="admin-panel-modal" className="admin-modal-overlay" style={{ display: panelModalOpen ? 'flex' : 'none' }}>
+        <div className="admin-modal-card" style={{ maxWidth: '500px' }}>
+          <div className="admin-modal-header">
             <div>
-              <h2 className="text-[16px] font-extrabold text-ink-primary">Admin Portal</h2>
-              <p className="text-[11px] text-ink-secondary">Signed in as {adminUsername || 'admin'}</p>
+              <div className="admin-modal-title">Campus Road Closures</div>
+              <div className="admin-modal-subtitle">Plot closures on map or reopen pathways</div>
             </div>
+            <button className="admin-modal-close" type="button" onClick={closePanelModal}>✕</button>
           </div>
-          <button
-            type="button"
-            onClick={closePanelModal}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:bg-pill"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="p-5 overflow-y-auto flex-1 flex flex-col gap-4">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={togglePlottingMode}
-              className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl font-bold text-[13px] transition-colors ${
-                plottingMode
-                  ? 'bg-red-600 text-white'
-                  : 'bg-brand-primary text-ink-inverse'
-              }`}
-            >
-              <MapPinOff className="w-4 h-4" />
-              <span>{plottingMode ? 'Stop Plotting' : 'Block a Road / Footpath'}</span>
+          <div style={{ display: 'flex', gap: '10px', marginBottom: '16px' }}>
+            <button className="admin-primary-btn" type="button" style={{ marginTop: 0, flex: 1 }} onClick={togglePlottingMode}>
+              🚧 Add Road / Footpath Block
             </button>
             <button
+              className="admin-danger-btn"
               type="button"
+              style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}
               onClick={logout}
-              className="px-3.5 py-2.5 rounded-xl bg-pill text-ink-primary text-[13px] font-semibold flex items-center gap-1.5 hover:bg-pill-hover"
             >
-              <LogOut className="w-4 h-4" />
-              <span>Logout</span>
+              Log Out
             </button>
           </div>
 
-          <div>
-            <div className="text-[11.5px] font-bold uppercase tracking-wide text-ink-muted mb-2">
-              Active Closures ({blocks.length})
-            </div>
+          <div style={{ fontSize: '13px', fontWeight: 700, color: '#334155', marginBottom: '8px' }}>
+            Active Closures ({blocks.length})
+          </div>
+          <div id="admin-active-blocks-list" style={{ maxHeight: '260px', overflowY: 'auto' }}>
             {blocks.length === 0 ? (
-              <div className="text-[12.5px] text-ink-secondary bg-card border border-line-light rounded-xl p-4 text-center">
+              <div style={{ fontSize: '12.5px', color: '#64748b', padding: '12px', textAlign: 'center' }}>
                 No active closures.
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
-                {blocks.map((b) => (
-                  <div key={b.id} className="p-3 bg-card border border-line-light rounded-xl flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-ink-primary truncate">{b.name}</div>
-                      <div className="text-[11.5px] text-red-500 truncate">{b.reason}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closePanelModal();
-                          focusBlock(b.id);
-                        }}
-                        className="p-1.5 rounded-lg bg-pill text-ink-primary hover:bg-pill-hover"
-                        title="Locate"
-                      >
-                        <LocateFixed className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closePanelModal();
-                          openManageBlock(b);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-red-500/10 text-red-600 text-[11.5px] font-bold hover:bg-red-500/20"
-                      >
-                        Manage
-                      </button>
-                    </div>
+              blocks.map((b) => (
+                <div
+                  key={b.id}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: '10px', border: '1px solid #e2e8f0', marginBottom: '8px' }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{b.name}</div>
+                    <div style={{ fontSize: '12px', color: '#dc2626' }}>{b.reason}</div>
                   </div>
-                ))}
-              </div>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button type="button" className="preset-pill-btn" onClick={() => { closePanelModal(); focusBlock(b.id); }}>
+                      📍
+                    </button>
+                    <button type="button" className="preset-pill-btn" onClick={() => { closePanelModal(); openManageBlock(b); }}>
+                      Manage
+                    </button>
+                  </div>
+                </div>
+              ))
             )}
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }

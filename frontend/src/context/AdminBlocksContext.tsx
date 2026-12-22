@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { CreateRoadBlockPayload, LatLng, RoadBlock, UpdateRoadBlockPayload } from '@/types/campus';
 import {
   adminLogin,
@@ -58,22 +58,35 @@ export function AdminBlocksProvider({ children }: { children: React.ReactNode })
   const [pendingCandidate, setPendingCandidate] = useState<PendingBlockCandidate | null>(null);
   const [editingBlock, setEditingBlock] = useState<RoadBlock | null>(null);
 
+  const recomputeRouteRef = useRef(recomputeRoute);
+  recomputeRouteRef.current = recomputeRoute;
+  const lastBlocksKeyRef = useRef<string>('');
+
   const refreshBlocks = useCallback(async () => {
     try {
       const list = await fetchBlocks();
+      const key = JSON.stringify(list.map((b) => `${b.id}:${b.reason}:${b.expiresAt || ''}`));
       setBlocks(list);
       mapEngineRef.current?.updateHazardBlocks(list);
-      recomputeRoute();
+      if (lastBlocksKeyRef.current !== '' && key !== lastBlocksKeyRef.current) {
+        recomputeRouteRef.current();
+      }
+      lastBlocksKeyRef.current = key;
     } catch {
       // ignore transient network errors
     }
-  }, [mapEngineRef, recomputeRoute]);
+  }, [mapEngineRef]);
 
+  // Check admin session ONCE on mount (only sends request if token exists, matching js/admin_blocks.js)
   useEffect(() => {
     checkAdminSession().then((res) => {
       setIsAdmin(res.ok);
       setAdminUsername(res.username || null);
     });
+  }, []);
+
+  // Poll public /api/blocks every 15s (stable interval — never restarts on route changes)
+  useEffect(() => {
     refreshBlocks();
     const timer = window.setInterval(refreshBlocks, 15000);
     return () => window.clearInterval(timer);

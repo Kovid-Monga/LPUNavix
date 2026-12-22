@@ -1,4 +1,3 @@
-import { LocateFixed, TriangleAlert } from 'lucide-react';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { useAdminBlocks } from '@/context/AdminBlocksContext';
 import { SidePanelDrawer } from '@/components/panels/SidePanelDrawer';
@@ -9,60 +8,61 @@ export function AlertsPanel() {
 
   return (
     <SidePanelDrawer
-      title="Campus Alerts & Closures"
-      subtitle="Routes auto-avoid active closures"
-      icon={<TriangleAlert className="w-[18px] h-[18px] text-amber-500" />}
+      id="alerts-panel"
+      title="Campus Status"
+      subtitle="Real-time Road Updates & Reroutes"
       open={activePanel === 'alerts-panel'}
       onClose={closePanels}
+      iconStyle={{ background: '#fee2e2', color: '#dc2626' }}
+      icon={
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+      }
     >
-      {blocks.length === 0 ? (
-        <div className="text-center py-10 px-4 bg-card border border-line-light rounded-2xl">
-          <div className="text-[14px] font-bold text-emerald-600">All campus paths open</div>
-          <p className="text-[12px] text-ink-secondary mt-1">
-            No active road or footpath closures reported right now.
-          </p>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2.5">
-          {blocks.map((block) => (
-            <div key={block.id} className="p-3.5 bg-card border border-red-500/30 rounded-2xl flex flex-col gap-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-bold text-ink-primary truncate">{block.name}</div>
-                  <div className="text-[12px] text-red-500 font-medium mt-0.5">{block.reason}</div>
-                </div>
-                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-red-500/15 text-red-600 shrink-0">
-                  Closed
-                </span>
+      <div id="alerts-panel-blocks-container" className="panel-content-body">
+        {blocks.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-muted)', fontSize: '13px' }}>
+            All campus roads and footpaths are open right now.
+          </div>
+        ) : (
+          blocks.map((block) => (
+            <div
+              key={block.id}
+              style={{
+                padding: '12px 14px',
+                borderRadius: '14px',
+                border: '1px solid rgba(239,68,68,0.35)',
+                background: 'var(--bg-card)',
+                marginBottom: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <strong style={{ fontSize: '13.5px', color: 'var(--text-primary)' }}>{block.name}</strong>
+                <span className="badge badge-danger" style={{ fontSize: '10px' }}>Closed</span>
               </div>
+              <div style={{ fontSize: '12px', color: '#dc2626', marginTop: '4px' }}>{block.reason}</div>
               {block.expiresAt && (
-                <div className="text-[11px] text-ink-muted">
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
                   Until: {new Date(block.expiresAt).toLocaleString()}
                 </div>
               )}
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => focusBlock(block.id)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-pill text-ink-primary text-[12px] font-semibold hover:bg-pill-hover"
-                >
-                  <LocateFixed className="w-3.5 h-3.5" />
-                  <span>Locate</span>
+              <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                <button type="button" className="preset-pill-btn" onClick={() => focusBlock(block.id)}>
+                  📍 Locate
                 </button>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => openManageBlock(block)}
-                    className="px-3 py-1.5 rounded-xl bg-red-500/10 text-red-600 text-[12px] font-semibold hover:bg-red-500/20"
-                  >
+                  <button type="button" className="preset-pill-btn" onClick={() => openManageBlock(block)}>
                     Manage
                   </button>
                 )}
               </div>
             </div>
-          ))}
-        </div>
-      )}
+          ))
+        )}
+      </div>
     </SidePanelDrawer>
   );
 }

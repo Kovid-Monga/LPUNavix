@@ -1,30 +1,33 @@
-import { X } from 'lucide-react';
 import { useCampusApp } from '@/context/CampusAppContext';
 import { formatDistance } from '@/engines/roadGraph';
 
 export function ActiveNavBar() {
   const { activeNavRunning, activeRoute, routeDest, endActiveNavigation } = useCampusApp();
 
-  if (!activeNavRunning || !activeRoute) return null;
-
   return (
-    <div className="fixed bottom-4 left-3 right-3 md:left-1/2 md:-translate-x-1/2 md:w-[440px] z-40 bg-surface border border-line-light rounded-3xl px-4 py-3 shadow-xl flex items-center justify-between gap-3">
-      <div>
-        <div className="text-[20px] font-extrabold text-emerald-600 leading-tight">
-          {activeRoute.durationMin} min{' '}
-          <span className="text-[13px] font-semibold text-ink-secondary">({formatDistance(activeRoute.distanceM)})</span>
+    <div
+      id="mobile-nav-eta-bar"
+      className={`mobile-nav-eta-bar${activeNavRunning && activeRoute ? ' active' : ''}`}
+      style={{ display: activeNavRunning && activeRoute ? 'flex' : 'none' }}
+    >
+      <div className="eta-stats-left">
+        <div className="eta-duration-text" id="eta-duration-val">
+          {activeRoute ? `${activeRoute.durationMin} min` : '--'}
         </div>
-        <div className="text-[12px] font-medium text-ink-secondary truncate max-w-[260px]">
-          Heading to {routeDest?.name || 'Destination'}
+        <div>
+          <div className="eta-distance-text" id="eta-distance-val">
+            {activeRoute ? `${formatDistance(activeRoute.distanceM)} remaining` : ''}
+          </div>
+          <div className="eta-time-text" id="eta-target-time">
+            Arriving at {routeDest?.name || 'Destination'}
+          </div>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={endActiveNavigation}
-        className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-red-500 text-white font-bold text-[12.5px] hover:bg-red-600"
-      >
-        <X className="w-4 h-4" />
-        <span>Exit</span>
+      <button className="eta-close-btn" type="button" title="End Navigation" onClick={endActiveNavigation}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
       </button>
     </div>
   );

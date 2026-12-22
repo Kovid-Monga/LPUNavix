@@ -58,6 +58,8 @@ export interface CampusLocation {
   isPerson?: boolean;
   isOffice?: boolean;
   isGroup?: boolean;
+  groupId?: string;
+  visibleFromZoom?: number;
 }
 
 export interface RoadBlock {
@@ -113,6 +115,9 @@ export interface RouteStep {
 
 export interface ComputedRoute {
   path: LatLng[];
+  roadPath: LatLng[];
+  connectors: LatLng[][];
+  junctions: LatLng[];
   distanceM: number;
   durationMin: number;
   mode: RouteMode;
@@ -127,6 +132,9 @@ export interface AssistantLocationCard {
   id?: string;
   name?: string;
   title?: string;
+  subtitle?: string;
+  location?: string;
+  code?: string;
   category?: string;
   type?: string;
   desc?: string;
@@ -137,6 +145,7 @@ export interface AssistantLocationCard {
   lng?: number;
   distance_m?: number;
   location_notation?: string;
+  actions?: AssistantMapAction[];
 }
 
 export interface AssistantMapAction {

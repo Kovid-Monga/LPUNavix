@@ -1,5 +1,5 @@
 import { ThemeProvider } from '@/context/ThemeContext';
-import { CampusAppProvider } from '@/context/CampusAppContext';
+import { CampusAppProvider, useCampusApp } from '@/context/CampusAppContext';
 import { AdminBlocksProvider } from '@/context/AdminBlocksContext';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { MobileHeader } from '@/components/layout/MobileHeader';
@@ -26,44 +26,56 @@ import { BlockConfirmModal } from '@/components/admin/BlockConfirmModal';
 import { ShareModal } from '@/components/common/ShareModal';
 import { Toast } from '@/components/common/Toast';
 
+function AppShell() {
+  const { routePreviewOpen, activeNavRunning } = useCampusApp();
+
+  return (
+    <>
+      <div
+        id="app-container"
+        className={`${routePreviewOpen ? 'route-preview-active' : ''} ${activeNavRunning ? 'active-navigation-mode' : ''}`.trim()}
+      >
+        <Sidebar />
+
+        <main id="main-viewport">
+          <MobileHeader />
+          <Topbar />
+          <WeatherWidget />
+          <CampusMapView />
+          <CampusLayersCard />
+          <FloatingMapControls />
+
+          <DirectionsPanel />
+          <KartsPanel />
+          <LocationDetailsSlide />
+          <AlertsPanel />
+          <SettingsPanel />
+          <SearchFilterPanel />
+
+          <ActiveNavBar />
+          <MobileBottomNav />
+          <FeatureBar />
+        </main>
+      </div>
+
+      <RouteTopbar />
+      <RoutePreviewSheet />
+      <ShareModal />
+      <AdminLoginModal />
+      <AdminPanelModal />
+      <BlockConfirmModal />
+      <AssistantPanel />
+      <Toast />
+    </>
+  );
+}
+
 export function App() {
   return (
     <ThemeProvider>
       <CampusAppProvider>
         <AdminBlocksProvider>
-          <div className="flex w-screen h-screen overflow-hidden bg-app relative">
-            <Sidebar />
-
-            <main className="relative flex-1 h-screen overflow-hidden">
-              <MobileHeader />
-              <Topbar />
-              <WeatherWidget />
-              <CampusMapView />
-              <CampusLayersCard />
-              <FloatingMapControls />
-
-              <DirectionsPanel />
-              <KartsPanel />
-              <LocationDetailsSlide />
-              <AlertsPanel />
-              <SettingsPanel />
-              <SearchFilterPanel />
-
-              <MobileBottomNav />
-              <FeatureBar />
-            </main>
-          </div>
-
-          <RouteTopbar />
-          <RoutePreviewSheet />
-          <ActiveNavBar />
-          <AssistantPanel />
-
-          <AdminLoginModal />
-          <AdminPanelModal />
-          <BlockConfirmModal />
-          <ShareModal />
-          <Toast />
+          <AppShell />
         </AdminBlocksProvider>
       </CampusAppProvider>
     </ThemeProvider>

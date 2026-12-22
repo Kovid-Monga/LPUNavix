@@ -1,4 +1,3 @@
-import { ArrowUpDown, MoreVertical, Share2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useCampusApp } from '@/context/CampusAppContext';
 
@@ -7,83 +6,138 @@ export function RouteTopbar() {
     useCampusApp();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  if (!routePreviewOpen) return null;
-
   return (
-    <div className="fixed top-3 left-3 right-3 md:left-1/2 md:-translate-x-1/2 md:w-[440px] z-40 glass-panel rounded-2xl p-3">
-      <div className="flex items-center gap-2.5">
-        <span className="w-3 h-3 rounded-full border-2 border-brand-primary bg-white shrink-0" />
-        <div className="flex-1 text-[13px] font-semibold text-ink-primary truncate bg-app border border-line-light rounded-xl px-3 py-1.5">
-          {routeOrigin?.name || 'Your location'}
+    <div
+      id="gmaps-route-topbar"
+      className="gmaps-route-topbar"
+      style={{ display: routePreviewOpen ? 'block' : 'none' }}
+    >
+      <div className="gmaps-topbar-card">
+        <div className="gmaps-topbar-row">
+          <div className="gmaps-topbar-indicator">
+            <div className="gmaps-ring-origin"></div>
+          </div>
+          <div className="gmaps-topbar-input-wrap">
+            <input
+              id="gmaps-topbar-origin-input"
+              className="gmaps-topbar-input"
+              type="search"
+              readOnly
+              value={routeOrigin?.name || 'Your location'}
+              placeholder="Starting location..."
+            />
+          </div>
+          <button
+            id="gmaps-topbar-menu-btn"
+            className="gmaps-topbar-icon-btn"
+            title="More options"
+            type="button"
+            onClick={() => setMenuOpen((m) => !m)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="5" r="2"></circle>
+              <circle cx="12" cy="12" r="2"></circle>
+              <circle cx="12" cy="19" r="2"></circle>
+            </svg>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setMenuOpen((m) => !m)}
-          className="w-8 h-8 rounded-full flex items-center justify-center text-ink-primary hover:bg-pill"
-        >
-          <MoreVertical className="w-4 h-4" />
-        </button>
-      </div>
 
-      {routeStops.length > 0 && (
-        <div className="pl-5 py-1 flex flex-col gap-1">
-          {routeStops.map((s, i) => (
-            <div key={i} className="text-[11.5px] font-medium text-amber-600 truncate">
-              • Stop {i + 1}: {s.name || 'Unnamed stop'}
+        <div id="gmaps-topbar-stops-container" className="gmaps-topbar-stops-container">
+          {routeStops.map((s, idx) => (
+            <div key={idx} className="gmaps-topbar-row">
+              <div className="gmaps-topbar-indicator">
+                <div className="direction-panel-stop-dot">{idx + 1}</div>
+              </div>
+              <div className="gmaps-topbar-input-wrap">
+                <input className="gmaps-topbar-input" type="search" readOnly value={s.name || `Stop ${idx + 1}`} />
+              </div>
             </div>
           ))}
         </div>
-      )}
 
-      <div className="flex items-center gap-2.5 mt-2">
-        <span className="w-3 h-3 rounded-full bg-red-500 shrink-0" />
-        <div className="flex-1 text-[13px] font-semibold text-ink-primary truncate bg-app border border-line-light rounded-xl px-3 py-1.5">
-          {routeDest?.name || 'Destination'}
+        <div className="gmaps-topbar-connector">
+          <div className="gmaps-connector-dots">
+            <span></span>
+            <span></span>
+            <span></span>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={swapRouteEndpoints}
-          title="Swap"
-          className="w-8 h-8 rounded-full flex items-center justify-center text-ink-primary hover:bg-pill"
-        >
-          <ArrowUpDown className="w-4 h-4" />
-        </button>
-      </div>
 
-      {menuOpen && (
-        <div className="absolute right-3 top-12 glass-panel rounded-xl p-1.5 w-[170px] z-50 flex flex-col">
+        <div className="gmaps-topbar-row">
+          <div className="gmaps-topbar-indicator">
+            <div className="gmaps-pin-dest">
+              <svg width="16" height="20" viewBox="0 0 24 28" fill="none">
+                <path d="M12 0C5.37 0 0 5.37 0 12C0 21 12 28 12 28C12 28 24 21 24 12C24 5.37 18.63 0 12 0Z" fill="#ea4335" />
+                <circle cx="12" cy="11" r="4.5" fill="#ffffff" />
+              </svg>
+            </div>
+          </div>
+          <div className="gmaps-topbar-input-wrap">
+            <input
+              id="gmaps-topbar-dest-input"
+              className="gmaps-topbar-input"
+              type="search"
+              readOnly
+              value={routeDest?.name || ''}
+              placeholder="Choose destination..."
+            />
+          </div>
           <button
+            id="gmaps-topbar-swap-btn"
+            className="gmaps-topbar-icon-btn"
+            title="Swap locations"
+            type="button"
+            onClick={swapRouteEndpoints}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="7" y1="19" x2="7" y2="5"></line>
+              <polyline points="3 9 7 5 11 9"></polyline>
+              <line x1="17" y1="5" x2="17" y2="19"></line>
+              <polyline points="13 15 17 19 21 15"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <div
+          id="gmaps-topbar-menu-dropdown"
+          className="gmaps-topbar-menu-dropdown"
+          style={{ display: menuOpen ? 'flex' : 'none' }}
+        >
+          <button
+            id="menu-opt-swap"
+            className="menu-opt-item"
             type="button"
             onClick={() => {
               setMenuOpen(false);
               swapRouteEndpoints();
             }}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-[12.5px] font-semibold text-ink-primary hover:bg-pill text-left"
           >
-            <ArrowUpDown className="w-3.5 h-3.5" /> Reverse Route
+            <span>Reverse Route</span>
           </button>
           <button
+            id="menu-opt-share"
+            className="menu-opt-item"
             type="button"
             onClick={() => {
               setMenuOpen(false);
               if (routeDest) openShareModal({ id: routeDest.id || routeDest.name, name: routeDest.name, coords: routeDest.coords });
             }}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-[12.5px] font-semibold text-ink-primary hover:bg-pill text-left"
           >
-            <Share2 className="w-3.5 h-3.5" /> Share Route
+            <span>Share Route</span>
           </button>
           <button
+            id="menu-opt-clear"
+            className="menu-opt-item text-danger"
             type="button"
             onClick={() => {
               setMenuOpen(false);
               clearRoute();
             }}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-[12.5px] font-semibold text-red-500 hover:bg-red-500/10 text-left"
           >
-            <X className="w-3.5 h-3.5" /> Clear Route
+            <span>Clear Route</span>
           </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }

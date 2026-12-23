@@ -6,6 +6,8 @@ export function RoutePreviewSheet() {
   const {
     routePreviewOpen,
     activeRoute,
+    walkRoute,
+    driveRoute,
     routeMode,
     setRouteMode,
     routeStops,
@@ -26,10 +28,10 @@ export function RoutePreviewSheet() {
     addRouteStop();
   };
 
-  const walkDist = activeRoute ? formatDistance(activeRoute.distanceM) : '--';
-  const walkMin = activeRoute ? `${Math.max(1, Math.round(activeRoute.distanceM / 78))} min` : '--';
-  const driveDist = activeRoute ? formatDistance(activeRoute.distanceM) : '--';
-  const driveMin = activeRoute ? `${Math.max(1, Math.round(activeRoute.distanceM / 240))} min` : '--';
+  const walkDist = walkRoute ? formatDistance(walkRoute.distanceM) : '--';
+  const walkMin = walkRoute ? `${walkRoute.durationMin} min` : '--';
+  const driveDist = driveRoute ? formatDistance(driveRoute.distanceM) : '--';
+  const driveMin = driveRoute ? `${driveRoute.durationMin} min` : '--';
 
   return (
     <div
@@ -109,10 +111,14 @@ export function RoutePreviewSheet() {
             {activeRoute ? `${activeRoute.durationMin} min` : '--'}
           </span>
           <span id="gmaps-preview-dist" className="gmaps-preview-dist">
-            ({activeRoute ? `${activeRoute.distanceM} m` : '--'})
+            ({activeRoute ? formatDistance(activeRoute.distanceM) : '--'})
           </span>
         </div>
-        <div className="gmaps-preview-subtitle">Recommended route</div>
+        <div className="gmaps-preview-subtitle">
+          {walkRoute && driveRoute
+            ? `Kart: ${driveMin} (${driveDist}) • Walk: ${walkMin} (${walkDist})`
+            : 'Recommended route'}
+        </div>
       </div>
 
       <div className="gmaps-action-pills-row">

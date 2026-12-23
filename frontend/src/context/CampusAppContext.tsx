@@ -69,6 +69,8 @@ interface CampusAppContextValue {
   removeRouteStop: (idx: number) => void;
   swapRouteEndpoints: () => void;
   activeRoute: ComputedRoute | null;
+  walkRoute: ComputedRoute | null;
+  driveRoute: ComputedRoute | null;
   routePreviewOpen: boolean;
   activeNavRunning: boolean;
   startDirectionsTo: (dest: CampusLocation | RouteEndpoint, origin?: RouteEndpoint | null, stops?: RouteEndpoint[]) => void;
@@ -125,6 +127,8 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
   const [routeDest, setRouteDest] = useState<RouteEndpoint | null>(null);
   const [routeStops, setRouteStops] = useState<RouteEndpoint[]>([]);
   const [activeRoute, setActiveRoute] = useState<ComputedRoute | null>(null);
+  const [walkRoute, setWalkRoute] = useState<ComputedRoute | null>(null);
+  const [driveRoute, setDriveRoute] = useState<ComputedRoute | null>(null);
   const [routePreviewOpen, setRoutePreviewOpen] = useState(false);
   const [activeNavRunning, setActiveNavRunning] = useState(false);
 
@@ -199,7 +203,13 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       if (!engine || !origin || !dest) return null;
       const validStops = stops.filter((s) => s && s.coords);
       const waypoints = [origin, ...validStops, dest];
-      const computed = engine.roadGraph.computeMultiStopRoute(waypoints, mode);
+      const computedWalk = engine.roadGraph.computeMultiStopRoute(waypoints, 'walking');
+      const computedDrive = engine.roadGraph.computeMultiStopRoute(waypoints, 'drive');
+      const computed =
+        mode === 'walking' ? (computedWalk || computedDrive) : (computedDrive || computedWalk);
+
+      setWalkRoute(computedWalk);
+      setDriveRoute(computedDrive);
       if (computed) {
         setActiveRoute(computed);
         engine.drawRoute(computed, origin.name, dest.name, validStops);
@@ -363,6 +373,8 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     setRouteDest(null);
     setRouteStops([]);
     setActiveRoute(null);
+    setWalkRoute(null);
+    setDriveRoute(null);
     setRoutePreviewOpen(false);
     setActiveNavRunning(false);
     mapEngineRef.current?.clearRoute();
@@ -534,6 +546,8 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
         removeRouteStop,
         swapRouteEndpoints,
         activeRoute,
+        walkRoute,
+        driveRoute,
         routePreviewOpen,
         activeNavRunning,
         startDirectionsTo,

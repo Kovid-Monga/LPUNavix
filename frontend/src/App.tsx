@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { CampusAppProvider, useCampusApp } from '@/context/CampusAppContext';
 import { AdminBlocksProvider } from '@/context/AdminBlocksContext';
@@ -27,13 +28,23 @@ import { ShareModal } from '@/components/common/ShareModal';
 import { Toast } from '@/components/common/Toast';
 
 function AppShell() {
-  const { routePreviewOpen, activeNavRunning } = useCampusApp();
+  const { routePreviewOpen, activeNavRunning, activeRoute } = useCampusApp();
+  const isRoutePreviewActive = Boolean(routePreviewOpen && activeRoute);
+  const isNavActive = Boolean(activeNavRunning && activeRoute);
+
+  useEffect(() => {
+    document.body.classList.toggle('gmaps-route-active', isRoutePreviewActive);
+    document.body.classList.toggle('navigation-active', isNavActive);
+    return () => {
+      document.body.classList.remove('gmaps-route-active', 'navigation-active');
+    };
+  }, [isRoutePreviewActive, isNavActive]);
 
   return (
     <>
       <div
         id="app-container"
-        className={`${routePreviewOpen ? 'route-preview-active' : ''} ${activeNavRunning ? 'active-navigation-mode' : ''}`.trim()}
+        className={`${isRoutePreviewActive ? 'route-preview-active' : ''} ${isNavActive ? 'active-navigation-mode' : ''}`.trim()}
       >
         <Sidebar />
 

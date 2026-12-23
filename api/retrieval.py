@@ -756,4 +756,3 @@ def classify_match(top_score: float) -> str:
     if top_score >= WEAK_THRESHOLD:
         return "weak"
     return "none"
-2

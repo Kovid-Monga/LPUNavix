@@ -12,10 +12,49 @@ import type {
   RouteMode,
   SearchFilterState,
 } from '@/types/campus';
-import { findLocationByIdOrName, getCampusCenter, getLocationCoords } from '@/services/campusData';
+import { findLocationByIdOrName, getCampusCenter, getCampusGroups, getLocationCoords } from '@/services/campusData';
 import { fetchActiveKarts } from '@/services/api';
 import { CampusMapEngine } from '@/engines/mapEngine';
 import { KartTracker } from '@/engines/kartTracker';
+
+export type OverlayHistoryId = 'assistant' | 'share' | 'admin-login' | 'admin-panel' | 'admin-block';
+
+type HistoryViewType = 'map' | 'panel' | 'details' | 'route' | 'nav' | 'overlay';
+
+interface LPUNavixHistoryState {
+  __lpunavix: true;
+  type: HistoryViewType;
+  depth: number;
+  overlayId?: OverlayHistoryId;
+  panel?: ActivePanelId;
+  locId?: string;
+  groupId?: string;
+  detailsState?: 'minimized' | 'expanded';
+  origin?: RouteEndpoint | null;
+  dest?: RouteEndpoint | null;
+  stops?: RouteEndpoint[];
+  mode?: RouteMode;
+}
+
+function readHistoryState(): LPUNavixHistoryState | null {
+  const s = window.history.state;
+  return s && s.__lpunavix === true ? (s as LPUNavixHistoryState) : null;
+}
+
+function panelToView(panel: ActivePanelId): ActiveView {
+  switch (panel) {
+    case 'directions-panel':
+      return 'directions';
+    case 'karts-panel':
+      return 'karts';
+    case 'alerts-panel':
+      return 'alerts';
+    case 'settings-panel':
+      return 'settings';
+    default:
+      return 'home';
+  }
+}
 
 interface ToastState {
   message: string;
@@ -94,6 +133,11 @@ interface CampusAppContextValue {
   // Toast
   toast: ToastState | null;
   showToast: (message: string, durationMs?: number) => void;
+
+  // Overlay back-button coordination (used by AdminBlocksContext)
+  pushOverlayHistory: (overlayId: OverlayHistoryId) => void;
+  dismissOverlayHistory: (overlayId: OverlayHistoryId) => void;
+  registerOverlayCloser: (overlayId: OverlayHistoryId, close: () => void) => () => void;
 }
 
 const CampusAppContext = createContext<CampusAppContextValue | null>(null);
@@ -138,6 +182,109 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  // Hierarchical history tracking (prevents stale entries, races, & broken back flows)
+  const lastHistoryStateRef = useRef<LPUNavixHistoryState | null>(null);
+  const suppressNextPopRef = useRef(false);
+  const overlayClosersRef = useRef<Map<OverlayHistoryId, () => void>>(new Map());
+  const stateRef = useRef<{
+    selectedGroup: CampusGroup | null;
+    selectedLocation: CampusLocation | null;
+    activePanel: ActivePanelId;
+    routeOrigin: RouteEndpoint | null;
+    routeDest: RouteEndpoint | null;
+    routeStops: RouteEndpoint[];
+    routeMode: RouteMode;
+    activeRoute: ComputedRoute | null;
+    routePreviewOpen: boolean;
+    activeNavRunning: boolean;
+    assistantOpen: boolean;
+    shareTarget: CampusLocation | null;
+  }>({
+    selectedGroup: null,
+    selectedLocation: null,
+    activePanel: null,
+    routeOrigin: null,
+    routeDest: null,
+    routeStops: [],
+    routeMode: 'walking',
+    activeRoute: null,
+    routePreviewOpen: false,
+    activeNavRunning: false,
+    assistantOpen: false,
+    shareTarget: null,
+  });
+  stateRef.current = {
+    selectedGroup,
+    selectedLocation,
+    activePanel,
+    routeOrigin,
+    routeDest,
+    routeStops,
+    routeMode,
+    activeRoute,
+    routePreviewOpen,
+    activeNavRunning,
+    assistantOpen,
+    shareTarget,
+  };
+
+  const commitHistoryState = useCallback(
+    (entry: Omit<LPUNavixHistoryState, '__lpunavix'>, replace = false) => {
+      const next: LPUNavixHistoryState = { __lpunavix: true, ...entry };
+      try {
+        if (replace) {
+          window.history.replaceState(next, '');
+        } else {
+          window.history.pushState(next, '');
+        }
+        lastHistoryStateRef.current = next;
+      } catch {
+        // ignore sandboxed history restrictions
+      }
+    },
+    [],
+  );
+
+  const registerOverlayCloser = useCallback((overlayId: OverlayHistoryId, close: () => void) => {
+    overlayClosersRef.current.set(overlayId, close);
+    return () => {
+      if (overlayClosersRef.current.get(overlayId) === close) {
+        overlayClosersRef.current.delete(overlayId);
+      }
+    };
+  }, []);
+
+  const pushOverlayHistory = useCallback(
+    (overlayId: OverlayHistoryId) => {
+      const current = readHistoryState() || lastHistoryStateRef.current;
+      // Already showing this exact overlay entry
+      if (current?.type === 'overlay' && current.overlayId === overlayId) return;
+      // Switching directly between overlays (e.g. admin-login -> admin-panel) replaces in place
+      const replace = current?.type === 'overlay';
+      const depth = replace ? current.depth : (current?.depth ?? 0) + 1;
+      commitHistoryState({ type: 'overlay', overlayId, depth }, replace);
+    },
+    [commitHistoryState],
+  );
+
+  const dismissOverlayHistory = useCallback((overlayId: OverlayHistoryId) => {
+    const current = readHistoryState();
+    if (current?.type === 'overlay' && current.overlayId === overlayId) {
+      suppressNextPopRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        suppressNextPopRef.current = false;
+      }
+    }
+  }, []);
+
+  const closeAllRegisteredOverlays = useCallback(() => {
+    setAssistantOpen(false);
+    setShareTarget(null);
+    overlayClosersRef.current.forEach((close) => close());
+  }, []);
+
   const showToast = useCallback((message: string, durationMs = 3000) => {
     const id = Date.now();
     setToast({ message, id });
@@ -149,47 +296,95 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
 
   const closePanels = useCallback(() => {
     setActivePanel(null);
-  }, []);
-
-  const openPanel = useCallback((panel: ActivePanelId) => {
-    setActivePanel(panel);
-    if (panel) {
-      window.history.pushState({ lpunavixPanel: panel }, '');
+    const current = readHistoryState();
+    if (current?.type === 'panel' && current.depth > 0) {
+      suppressNextPopRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        suppressNextPopRef.current = false;
+      }
     }
   }, []);
 
+  const openPanel = useCallback(
+    (panel: ActivePanelId) => {
+      setActivePanel(panel);
+      if (!panel) return;
+      const current = readHistoryState() || lastHistoryStateRef.current;
+      // Sibling top-level panels/details/overlays replace instead of stacking endless Back steps
+      const isSibling = current?.type === 'panel' || current?.type === 'overlay' || (current?.type === 'details' && current.depth === 1);
+      const replace = Boolean(isSibling);
+      const depth = current?.type === 'panel' && current.panel === panel ? current.depth : replace ? Math.max(1, current?.depth ?? 1) : (current?.depth ?? 0) + 1;
+      if (current?.type === 'panel' && current.panel === panel) return;
+      commitHistoryState({ type: 'panel', panel, depth }, replace);
+    },
+    [commitHistoryState],
+  );
+
   const showLocationDetails = useCallback(
     (loc: CampusLocation, fly = true, mode: 'minimized' | 'expanded' = 'minimized') => {
+      const comingFromGroup = Boolean(stateRef.current.selectedGroup);
       setSelectedGroup(null);
       setSelectedLocation(loc);
       setDetailsState(mode);
       setActivePanel('details-panel');
+      setRoutePreviewOpen(false);
+      setActiveNavRunning(false);
+      mapEngineRef.current?.clearRoute();
       mapEngineRef.current?.setSelectedLocation(loc.id);
       const coords = getLocationCoords(loc);
       if (fly && coords) {
         mapEngineRef.current?.flyTo(coords, 18);
       }
-      window.history.pushState({ lpunavixPanel: 'details-panel', locId: loc.id }, '');
+
+      const current = readHistoryState() || lastHistoryStateRef.current;
+      if (current?.type === 'details' && current.locId === loc.id) return;
+      // Coming from a Group Zone card pushes depth+1 so Back returns to the Group;
+      // tapping another map pin directly replaces the current details entry.
+      const replace = !comingFromGroup && (current?.type === 'details' || current?.type === 'panel' || current?.type === 'overlay');
+      const depth = replace ? Math.max(1, current?.depth ?? 1) : (current?.depth ?? 0) + 1;
+      commitHistoryState({ type: 'details', locId: loc.id, detailsState: mode, depth }, replace);
     },
-    [],
+    [commitHistoryState],
   );
 
-  const showGroupDetails = useCallback((group: CampusGroup) => {
-    setSelectedLocation(null);
-    setSelectedGroup(group);
-    setDetailsState('minimized');
-    setActivePanel('details-panel');
-    if (group.centerCoords) {
-      mapEngineRef.current?.flyTo(group.centerCoords, 17);
-    }
-    window.history.pushState({ lpunavixPanel: 'details-panel', groupId: group.id }, '');
-  }, []);
+  const showGroupDetails = useCallback(
+    (group: CampusGroup) => {
+      setSelectedLocation(null);
+      setSelectedGroup(group);
+      setDetailsState('minimized');
+      setActivePanel('details-panel');
+      setRoutePreviewOpen(false);
+      setActiveNavRunning(false);
+      mapEngineRef.current?.clearRoute();
+      if (group.centerCoords) {
+        mapEngineRef.current?.flyTo(group.centerCoords, 17);
+      }
+
+      const current = readHistoryState() || lastHistoryStateRef.current;
+      if (current?.type === 'details' && current.groupId === group.id) return;
+      const replace = current?.type === 'details' || current?.type === 'panel' || current?.type === 'overlay';
+      const depth = replace ? Math.max(1, current?.depth ?? 1) : (current?.depth ?? 0) + 1;
+      commitHistoryState({ type: 'details', groupId: group.id, detailsState: 'minimized', depth }, replace);
+    },
+    [commitHistoryState],
+  );
 
   const closeDetails = useCallback(() => {
     setSelectedLocation(null);
     setSelectedGroup(null);
     mapEngineRef.current?.clearRevealed();
     setActivePanel((prev) => (prev === 'details-panel' ? null : prev));
+    const current = readHistoryState();
+    if (current?.type === 'details' && current.depth > 0) {
+      suppressNextPopRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        suppressNextPopRef.current = false;
+      }
+    }
   }, []);
 
   const computeAndDraw = useCallback(
@@ -235,9 +430,13 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       setRouteModeState(mode);
       if (routeOrigin && routeDest) {
         computeAndDraw(routeOrigin, routeDest, routeStops, mode);
+        const current = readHistoryState();
+        if (current?.type === 'route') {
+          commitHistoryState({ ...current, mode }, true);
+        }
       }
     },
-    [routeOrigin, routeDest, routeStops, computeAndDraw],
+    [routeOrigin, routeDest, routeStops, computeAndDraw, commitHistoryState],
   );
 
   const startDirectionsTo = useCallback(
@@ -267,10 +466,19 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       setRoutePreviewOpen(true);
       setActiveNavRunning(false);
       setActiveView('directions');
-      setActivePanel('directions-panel');
+      setActivePanel(null);
       computeAndDraw(originEp, destEp, stops, routeMode);
+
+      const current = readHistoryState() || lastHistoryStateRef.current;
+      // Updating/re-running a route replaces the route entry; launching from overlay replaces the overlay entry.
+      const replace = current?.type === 'route' || current?.type === 'overlay';
+      const depth = replace ? Math.max(1, current?.depth ?? 1) : (current?.depth ?? 0) + 1;
+      commitHistoryState(
+        { type: 'route', depth, origin: originEp, dest: destEp, stops, mode: routeMode },
+        replace,
+      );
     },
-    [routeMode, computeAndDraw, showToast],
+    [routeMode, computeAndDraw, showToast, commitHistoryState],
   );
 
   const triggerShowOnMap = useCallback(
@@ -279,6 +487,10 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       if (!matched) {
         showToast(`Location "${locationIdOrName}" not found.`);
         return;
+      }
+      // Close the assistant drawer so the map/route is immediately visible (matches js/ui.js)
+      if (stateRef.current.assistantOpen) {
+        setAssistantOpen(false);
       }
       if (originName) {
         const originLoc = findLocationByIdOrName(originName);
@@ -361,11 +573,34 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     if (routeOrigin?.coords) {
       mapEngineRef.current?.flyTo(routeOrigin.coords, 18.5);
     }
-  }, [activeRoute, routeOrigin]);
+    const current = readHistoryState() || lastHistoryStateRef.current;
+    if (current?.type !== 'nav') {
+      commitHistoryState(
+        {
+          type: 'nav',
+          depth: (current?.depth ?? 0) + 1,
+          origin: routeOrigin,
+          dest: routeDest,
+          stops: routeStops,
+          mode: routeMode,
+        },
+        false,
+      );
+    }
+  }, [activeRoute, routeOrigin, routeDest, routeStops, routeMode, commitHistoryState]);
 
   const endActiveNavigation = useCallback(() => {
     setActiveNavRunning(false);
     setRoutePreviewOpen(true);
+    const current = readHistoryState();
+    if (current?.type === 'nav' && current.depth > 0) {
+      suppressNextPopRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        suppressNextPopRef.current = false;
+      }
+    }
   }, []);
 
   const clearRoute = useCallback(() => {
@@ -378,6 +613,15 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     setRoutePreviewOpen(false);
     setActiveNavRunning(false);
     mapEngineRef.current?.clearRoute();
+    const current = readHistoryState();
+    if ((current?.type === 'route' || current?.type === 'nav') && current.depth > 0) {
+      suppressNextPopRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        suppressNextPopRef.current = false;
+      }
+    }
   }, []);
 
   const setLayerMode = useCallback((mode: LayerMode) => {
@@ -400,14 +644,30 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     mapEngineRef.current?.setPathVisibility(type, visible);
   }, []);
 
+  const setAssistantOpenWithHistory = useCallback(
+    (open: boolean) => {
+      if (stateRef.current.assistantOpen === open) return;
+      stateRef.current.assistantOpen = open;
+      setAssistantOpen(open);
+      if (open) {
+        pushOverlayHistory('assistant');
+      } else {
+        dismissOverlayHistory('assistant');
+      }
+    },
+    [pushOverlayHistory, dismissOverlayHistory],
+  );
+
   const switchView = useCallback(
     (view: ActiveView) => {
       setActiveView(view);
       if (view === 'assistant') {
-        setAssistantOpen(true);
+        setAssistantOpenWithHistory(true);
         return;
       }
-      setAssistantOpen(false);
+      if (stateRef.current.assistantOpen) {
+        setAssistantOpen(false);
+      }
       if (view === 'directions') {
         openPanel('directions-panel');
       } else if (view === 'karts') {
@@ -420,34 +680,196 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
         showToast('Saved Places is coming soon.');
       } else {
         setActivePanel(null);
+        setSelectedLocation(null);
+        setSelectedGroup(null);
+        setRoutePreviewOpen(false);
+        setActiveNavRunning(false);
+        mapEngineRef.current?.clearRevealed();
+        mapEngineRef.current?.clearRoute();
         if (view === 'home') mapEngineRef.current?.recenterCampus();
+        const current = readHistoryState();
+        if (current && current.depth > 0) {
+          suppressNextPopRef.current = true;
+          try {
+            window.history.go(-current.depth);
+            lastHistoryStateRef.current = { __lpunavix: true, type: 'map', depth: 0 };
+          } catch {
+            suppressNextPopRef.current = false;
+            commitHistoryState({ type: 'map', depth: 0 }, true);
+          }
+        }
       }
     },
-    [openPanel, showToast],
+    [openPanel, showToast, setAssistantOpenWithHistory, commitHistoryState],
   );
 
   const toggleAssistant = useCallback(() => {
-    setAssistantOpen((prev) => !prev);
-  }, []);
+    setAssistantOpenWithHistory(!stateRef.current.assistantOpen);
+  }, [setAssistantOpenWithHistory]);
 
-  const openShareModal = useCallback((loc: CampusLocation) => setShareTarget(loc), []);
-  const closeShareModal = useCallback(() => setShareTarget(null), []);
+  const openShareModal = useCallback(
+    (loc: CampusLocation) => {
+      setShareTarget(loc);
+      pushOverlayHistory('share');
+    },
+    [pushOverlayHistory],
+  );
+
+  const closeShareModal = useCallback(() => {
+    setShareTarget(null);
+    dismissOverlayHistory('share');
+  }, [dismissOverlayHistory]);
 
   const focusKart = useCallback((kart: KartStatus) => {
     kartTrackerRef.current?.focusKart(kart);
   }, []);
 
-  // Browser back button closes open panel cleanly
+  // Initialize root history entry and handle Android Back / iOS swipe-back hierarchically
   useEffect(() => {
-    const onPop = () => {
-      setActivePanel(null);
-      setSelectedLocation(null);
-      setSelectedGroup(null);
-      mapEngineRef.current?.clearRevealed();
+    const initial = readHistoryState();
+    if (!initial) {
+      commitHistoryState({ type: 'map', depth: 0 }, true);
+    } else {
+      lastHistoryStateRef.current = initial;
+    }
+
+    const onPop = (e: PopStateEvent) => {
+      const nextState: LPUNavixHistoryState =
+        e.state && e.state.__lpunavix === true
+          ? (e.state as LPUNavixHistoryState)
+          : { __lpunavix: true, type: 'map', depth: 0 };
+      const prevState = lastHistoryStateRef.current;
+      lastHistoryStateRef.current = nextState;
+
+      // Programmatic history.back() triggered by a close/× button — state already updated
+      if (suppressNextPopRef.current) {
+        suppressNextPopRef.current = false;
+        return;
+      }
+
+      // 1. If popping FROM a modal/overlay (Assistant, Share, Admin modals), close ONLY that overlay
+      // and leave the underlying map, details card, route preview, or active navigation untouched!
+      if (prevState?.type === 'overlay' && prevState.overlayId) {
+        if (prevState.overlayId === 'assistant') {
+          setAssistantOpen(false);
+          return;
+        }
+        if (prevState.overlayId === 'share') {
+          setShareTarget(null);
+          return;
+        }
+        const closer = overlayClosersRef.current.get(prevState.overlayId);
+        if (closer) {
+          closer();
+          return;
+        }
+      }
+
+      // Safety: if any overlay was still open somehow when popping deeper, dismiss it cleanly
+      closeAllRegisteredOverlays();
+
+      // 2. Restore target state accurately
+      switch (nextState.type) {
+        case 'nav': {
+          setActivePanel(null);
+          if (nextState.origin && nextState.dest) {
+            setRouteOrigin(nextState.origin);
+            setRouteDest(nextState.dest);
+            setRouteStops(nextState.stops || []);
+            if (nextState.mode) setRouteModeState(nextState.mode);
+            computeAndDraw(
+              nextState.origin,
+              nextState.dest,
+              nextState.stops || [],
+              nextState.mode || 'walking',
+            );
+          }
+          setRoutePreviewOpen(false);
+          setActiveNavRunning(true);
+          setActiveView('directions');
+          break;
+        }
+        case 'route': {
+          setActivePanel(null);
+          setActiveNavRunning(false);
+          if (nextState.origin && nextState.dest) {
+            setRouteOrigin(nextState.origin);
+            setRouteDest(nextState.dest);
+            setRouteStops(nextState.stops || []);
+            if (nextState.mode) setRouteModeState(nextState.mode);
+            computeAndDraw(
+              nextState.origin,
+              nextState.dest,
+              nextState.stops || [],
+              nextState.mode || 'walking',
+            );
+          }
+          setRoutePreviewOpen(true);
+          setActiveView('directions');
+          break;
+        }
+        case 'details': {
+          setRoutePreviewOpen(false);
+          setActiveNavRunning(false);
+          mapEngineRef.current?.clearRoute();
+          if (nextState.locId) {
+            const loc = findLocationByIdOrName(nextState.locId);
+            if (loc) {
+              setSelectedGroup(null);
+              setSelectedLocation(loc);
+              setDetailsState(nextState.detailsState || 'minimized');
+              setActivePanel('details-panel');
+              mapEngineRef.current?.setSelectedLocation(loc.id);
+              return;
+            }
+          }
+          if (nextState.groupId) {
+            const grp = getCampusGroups().find((g) => g.id === nextState.groupId);
+            if (grp) {
+              setSelectedLocation(null);
+              setSelectedGroup(grp);
+              setDetailsState(nextState.detailsState || 'minimized');
+              setActivePanel('details-panel');
+              return;
+            }
+          }
+          // Fallback to map if entity couldn't be resolved
+          setActivePanel(null);
+          setSelectedLocation(null);
+          setSelectedGroup(null);
+          mapEngineRef.current?.clearRevealed();
+          setActiveView('home');
+          break;
+        }
+        case 'panel': {
+          setRoutePreviewOpen(false);
+          setActiveNavRunning(false);
+          setSelectedLocation(null);
+          setSelectedGroup(null);
+          mapEngineRef.current?.clearRoute();
+          mapEngineRef.current?.clearRevealed();
+          setActivePanel(nextState.panel || null);
+          setActiveView(panelToView(nextState.panel || null));
+          break;
+        }
+        case 'map':
+        default: {
+          setActivePanel(null);
+          setSelectedLocation(null);
+          setSelectedGroup(null);
+          setRoutePreviewOpen(false);
+          setActiveNavRunning(false);
+          mapEngineRef.current?.clearRoute();
+          mapEngineRef.current?.clearRevealed();
+          setActiveView('home');
+          break;
+        }
+      }
     };
+
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [closeAllRegisteredOverlays, commitHistoryState, computeAndDraw]);
 
   // Poll /api/locations every 3.5s (same exact backend contract as js/karts.js)
   useEffect(() => {
@@ -558,13 +980,16 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
         activeKarts,
         focusKart,
         assistantOpen,
-        setAssistantOpen,
+        setAssistantOpen: setAssistantOpenWithHistory,
         toggleAssistant,
         shareTarget,
         openShareModal,
         closeShareModal,
         toast,
         showToast,
+        pushOverlayHistory,
+        dismissOverlayHistory,
+        registerOverlayCloser,
       }}
     >
       {children}

@@ -48,7 +48,14 @@ interface AdminBlocksContextValue {
 const AdminBlocksContext = createContext<AdminBlocksContextValue | null>(null);
 
 export function AdminBlocksProvider({ children }: { children: React.ReactNode }) {
-  const { mapEngineRef, recomputeRoute, showToast } = useCampusApp();
+  const {
+    mapEngineRef,
+    recomputeRoute,
+    showToast,
+    pushOverlayHistory,
+    dismissOverlayHistory,
+    registerOverlayCloser,
+  } = useCampusApp();
   const [blocks, setBlocks] = useState<RoadBlock[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
@@ -92,13 +99,30 @@ export function AdminBlocksProvider({ children }: { children: React.ReactNode })
     return () => window.clearInterval(timer);
   }, [refreshBlocks]);
 
+  // Register overlay back-button closers so Android Back / iOS swipe-back dismisses Admin modals cleanly
+  useEffect(() => {
+    const unregLogin = registerOverlayCloser('admin-login', () => setLoginModalOpen(false));
+    const unregPanel = registerOverlayCloser('admin-panel', () => setPanelModalOpen(false));
+    const unregBlock = registerOverlayCloser('admin-block', () => {
+      setPendingCandidate(null);
+      setEditingBlock(null);
+    });
+    return () => {
+      unregLogin();
+      unregPanel();
+      unregBlock();
+    };
+  }, [registerOverlayCloser]);
+
   const openAdminPortal = useCallback(() => {
     if (isAdmin) {
       setPanelModalOpen(true);
+      pushOverlayHistory('admin-panel');
     } else {
       setLoginModalOpen(true);
+      pushOverlayHistory('admin-login');
     }
-  }, [isAdmin]);
+  }, [isAdmin, pushOverlayHistory]);
 
   const login = useCallback(
     async (username: string, password: string) => {
@@ -107,9 +131,11 @@ export function AdminBlocksProvider({ children }: { children: React.ReactNode })
       setAdminUsername(data.username);
       setLoginModalOpen(false);
       setPanelModalOpen(true);
+      // Replaces the admin-login overlay history entry in place
+      pushOverlayHistory('admin-panel');
       showToast(`Signed in as ${data.username}`);
     },
-    [showToast],
+    [showToast, pushOverlayHistory],
   );
 
   const logout = useCallback(async () => {
@@ -118,60 +144,71 @@ export function AdminBlocksProvider({ children }: { children: React.ReactNode })
     setAdminUsername(null);
     setPlottingMode(false);
     setPanelModalOpen(false);
+    dismissOverlayHistory('admin-panel');
     showToast('Signed out of Admin Portal.');
-  }, [showToast]);
+  }, [showToast, dismissOverlayHistory]);
 
   const togglePlottingMode = useCallback(() => {
-    setPlottingMode((prev) => {
-      const next = !prev;
-      if (next) {
-        setPanelModalOpen(false);
-        showToast('Plotting mode active: click any road or footpath to block it.');
-      } else {
-        showToast('Plotting mode disabled.');
-      }
-      return next;
-    });
-  }, [showToast]);
+    const next = !plottingMode;
+    setPlottingMode(next);
+    if (next) {
+      setPanelModalOpen(false);
+      dismissOverlayHistory('admin-panel');
+      showToast('Plotting mode active: click any road or footpath to block it.');
+    } else {
+      showToast('Plotting mode disabled.');
+    }
+  }, [plottingMode, showToast, dismissOverlayHistory]);
 
-  const beginBlockFromMapClick = useCallback((candidate: PendingBlockCandidate) => {
-    setEditingBlock(null);
-    setPendingCandidate(candidate);
-  }, []);
+  const beginBlockFromMapClick = useCallback(
+    (candidate: PendingBlockCandidate) => {
+      setEditingBlock(null);
+      setPendingCandidate(candidate);
+      pushOverlayHistory('admin-block');
+    },
+    [pushOverlayHistory],
+  );
 
-  const openManageBlock = useCallback((block: RoadBlock) => {
-    setPendingCandidate(null);
-    setEditingBlock(block);
-  }, []);
+  const openManageBlock = useCallback(
+    (block: RoadBlock) => {
+      setPendingCandidate(null);
+      setEditingBlock(block);
+      pushOverlayHistory('admin-block');
+    },
+    [pushOverlayHistory],
+  );
 
   const saveNewBlock = useCallback(
     async (payload: CreateRoadBlockPayload) => {
       await createRoadBlock(payload);
       setPendingCandidate(null);
+      dismissOverlayHistory('admin-block');
       await refreshBlocks();
       showToast('Road/footpath closure saved.');
     },
-    [refreshBlocks, showToast],
+    [refreshBlocks, showToast, dismissOverlayHistory],
   );
 
   const saveBlockUpdate = useCallback(
     async (blockId: string, payload: UpdateRoadBlockPayload) => {
       await updateRoadBlock(blockId, payload);
       setEditingBlock(null);
+      dismissOverlayHistory('admin-block');
       await refreshBlocks();
       showToast('Closure updated.');
     },
-    [refreshBlocks, showToast],
+    [refreshBlocks, showToast, dismissOverlayHistory],
   );
 
   const removeBlock = useCallback(
     async (blockId: string) => {
       await deleteRoadBlock(blockId);
       setEditingBlock(null);
+      dismissOverlayHistory('admin-block');
       await refreshBlocks();
       showToast('Path reopened.');
     },
-    [refreshBlocks, showToast],
+    [refreshBlocks, showToast, dismissOverlayHistory],
   );
 
   const focusBlock = useCallback(
@@ -196,11 +233,18 @@ export function AdminBlocksProvider({ children }: { children: React.ReactNode })
         pendingCandidate,
         editingBlock,
         openAdminPortal,
-        closeLoginModal: () => setLoginModalOpen(false),
-        closePanelModal: () => setPanelModalOpen(false),
+        closeLoginModal: () => {
+          setLoginModalOpen(false);
+          dismissOverlayHistory('admin-login');
+        },
+        closePanelModal: () => {
+          setPanelModalOpen(false);
+          dismissOverlayHistory('admin-panel');
+        },
         closeBlockConfirmModal: () => {
           setPendingCandidate(null);
           setEditingBlock(null);
+          dismissOverlayHistory('admin-block');
         },
         login,
         logout,

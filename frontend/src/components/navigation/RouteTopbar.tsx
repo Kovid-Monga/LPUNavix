@@ -1,16 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useCampusApp } from '@/context/CampusAppContext';
 
 export function RouteTopbar() {
-  const { routePreviewOpen, routeOrigin, routeDest, routeStops, swapRouteEndpoints, clearRoute, openShareModal } =
+  const { routePreviewOpen, activeRoute, routeOrigin, routeDest, routeStops, swapRouteEndpoints, clearRoute, openShareModal } =
     useCampusApp();
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const visible = Boolean(routePreviewOpen && activeRoute);
+
+  useEffect(() => {
+    if (!visible) setMenuOpen(false);
+  }, [visible]);
 
   return (
     <div
       id="gmaps-route-topbar"
       className="gmaps-route-topbar"
-      style={{ display: routePreviewOpen ? 'block' : 'none' }}
+      style={{ display: visible ? 'block' : 'none' }}
     >
       <div className="gmaps-topbar-card">
         <div className="gmaps-topbar-row">

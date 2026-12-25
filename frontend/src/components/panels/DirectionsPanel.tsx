@@ -26,11 +26,11 @@ export function DirectionsPanel() {
   const [destText, setDestText] = useState(routeDest?.name || '');
 
   useEffect(() => {
-    if (routeOrigin?.name) setOriginText(routeOrigin.name);
+    setOriginText(routeOrigin?.name || 'Your location');
   }, [routeOrigin?.name]);
 
   useEffect(() => {
-    if (routeDest?.name) setDestText(routeDest.name);
+    setDestText(routeDest?.name || '');
   }, [routeDest?.name]);
 
   const resolveEndpoint = (val: string) => {

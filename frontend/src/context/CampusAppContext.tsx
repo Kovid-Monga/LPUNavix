@@ -185,6 +185,7 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
   // Hierarchical history tracking (prevents stale entries, races, & broken back flows)
   const lastHistoryStateRef = useRef<LPUNavixHistoryState | null>(null);
   const suppressNextPopRef = useRef(false);
+  const overrideNextPopStateRef = useRef<LPUNavixHistoryState | null>(null);
   const overlayClosersRef = useRef<Map<OverlayHistoryId, () => void>>(new Map());
   const stateRef = useRef<{
     selectedGroup: CampusGroup | null;
@@ -296,6 +297,10 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
 
   const closePanels = useCallback(() => {
     setActivePanel(null);
+    // If no route preview/active navigation is open, make sure no stray route line stays on the map
+    if (!stateRef.current.routePreviewOpen && !stateRef.current.activeNavRunning) {
+      mapEngineRef.current?.clearRoute();
+    }
     const current = readHistoryState();
     if (current?.type === 'panel' && current.depth > 0) {
       suppressNextPopRef.current = true;
@@ -419,6 +424,8 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
 
   const recomputeRoute = useCallback(
     (modeOverride?: RouteMode) => {
+      // Never re-draw a route in the background after the user has closed directions/navigation
+      if (!stateRef.current.routePreviewOpen && !stateRef.current.activeNavRunning) return;
       if (!routeOrigin || !routeDest) return;
       computeAndDraw(routeOrigin, routeDest, routeStops, modeOverride ?? routeMode);
     },
@@ -528,28 +535,43 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
 
   const updateRouteStop = useCallback(
     (idx: number, ep: RouteEndpoint) => {
-      setRouteStops((prev) => {
-        const next = prev.map((s, i) => (i === idx ? ep : s));
-        if (routeOrigin && routeDest && ep.coords) {
-          computeAndDraw(routeOrigin, routeDest, next, routeMode);
-        }
-        return next;
-      });
+      const next = stateRef.current.routeStops.map((s, i) => (i === idx ? ep : s));
+      setRouteStops(next);
+      if (
+        stateRef.current.routeOrigin &&
+        stateRef.current.routeDest &&
+        ep.coords &&
+        (stateRef.current.routePreviewOpen || stateRef.current.activeNavRunning)
+      ) {
+        computeAndDraw(
+          stateRef.current.routeOrigin,
+          stateRef.current.routeDest,
+          next,
+          stateRef.current.routeMode,
+        );
+      }
     },
-    [routeOrigin, routeDest, routeMode, computeAndDraw],
+    [computeAndDraw],
   );
 
   const removeRouteStop = useCallback(
     (idx: number) => {
-      setRouteStops((prev) => {
-        const next = prev.filter((_, i) => i !== idx);
-        if (routeOrigin && routeDest) {
-          computeAndDraw(routeOrigin, routeDest, next, routeMode);
-        }
-        return next;
-      });
+      const next = stateRef.current.routeStops.filter((_, i) => i !== idx);
+      setRouteStops(next);
+      if (
+        stateRef.current.routeOrigin &&
+        stateRef.current.routeDest &&
+        (stateRef.current.routePreviewOpen || stateRef.current.activeNavRunning)
+      ) {
+        computeAndDraw(
+          stateRef.current.routeOrigin,
+          stateRef.current.routeDest,
+          next,
+          stateRef.current.routeMode,
+        );
+      }
     },
-    [routeOrigin, routeDest, routeMode, computeAndDraw],
+    [computeAndDraw],
   );
 
   const swapRouteEndpoints = useCallback(() => {
@@ -589,20 +611,6 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [activeRoute, routeOrigin, routeDest, routeStops, routeMode, commitHistoryState]);
 
-  const endActiveNavigation = useCallback(() => {
-    setActiveNavRunning(false);
-    setRoutePreviewOpen(true);
-    const current = readHistoryState();
-    if (current?.type === 'nav' && current.depth > 0) {
-      suppressNextPopRef.current = true;
-      try {
-        window.history.back();
-      } catch {
-        suppressNextPopRef.current = false;
-      }
-    }
-  }, []);
-
   const clearRoute = useCallback(() => {
     setRouteOrigin(null);
     setRouteDest(null);
@@ -612,17 +620,43 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
     setDriveRoute(null);
     setRoutePreviewOpen(false);
     setActiveNavRunning(false);
+    setSelectedLocation(null);
+    setSelectedGroup(null);
+    setActivePanel('directions-panel');
+    setActiveView('directions');
+
+    // Immediately hide dotted path, connector dots, markers & zoom out to full campus overview
     mapEngineRef.current?.clearRoute();
+    mapEngineRef.current?.clearRevealed();
+    mapEngineRef.current?.recenterCampus();
+
+    // Keep browser history clean at [Map(0), Directions(1)] with zero ghost route/nav entries
+    const targetEntry: LPUNavixHistoryState = {
+      __lpunavix: true,
+      type: 'panel',
+      panel: 'directions-panel',
+      depth: 1,
+    };
     const current = readHistoryState();
-    if ((current?.type === 'route' || current?.type === 'nav') && current.depth > 0) {
-      suppressNextPopRef.current = true;
+    if (current && current.depth > 1) {
+      overrideNextPopStateRef.current = targetEntry;
       try {
-        window.history.back();
+        window.history.go(-(current.depth - 1));
       } catch {
-        suppressNextPopRef.current = false;
+        overrideNextPopStateRef.current = null;
+        commitHistoryState({ type: 'panel', panel: 'directions-panel', depth: 1 }, true);
       }
+    } else if (current && current.depth === 1) {
+      commitHistoryState({ type: 'panel', panel: 'directions-panel', depth: 1 }, true);
+    } else {
+      commitHistoryState({ type: 'panel', panel: 'directions-panel', depth: 1 }, false);
     }
-  }, []);
+  }, [commitHistoryState]);
+
+  const endActiveNavigation = useCallback(() => {
+    // Tapping × ("End Navigation") completely clears the navigation AND dotted route path
+    clearRoute();
+  }, [clearRoute]);
 
   const setLayerMode = useCallback((mode: LayerMode) => {
     setLayerModeState(mode);
@@ -667,6 +701,15 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       }
       if (stateRef.current.assistantOpen) {
         setAssistantOpen(false);
+      }
+      // Clear any lingering route/dotted path when switching away to another section
+      if (view !== 'directions' && view !== 'saved') {
+        setRoutePreviewOpen(false);
+        setActiveNavRunning(false);
+        setActiveRoute(null);
+        setWalkRoute(null);
+        setDriveRoute(null);
+        mapEngineRef.current?.clearRoute();
       }
       if (view === 'directions') {
         openPanel('directions-panel');
@@ -744,6 +787,19 @@ export function CampusAppProvider({ children }: { children: React.ReactNode }) {
       // Programmatic history.back() triggered by a close/× button — state already updated
       if (suppressNextPopRef.current) {
         suppressNextPopRef.current = false;
+        return;
+      }
+
+      // Programmatic history rewind to Directions panel (e.g. closing route preview / ending navigation)
+      if (overrideNextPopStateRef.current) {
+        const override = overrideNextPopStateRef.current;
+        overrideNextPopStateRef.current = null;
+        try {
+          window.history.replaceState(override, '');
+        } catch {
+          // ignore
+        }
+        lastHistoryStateRef.current = override;
         return;
       }
 

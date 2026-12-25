@@ -1215,6 +1215,9 @@ export class CampusMapEngine {
     const closedSrc = this.map.getSource('route-closed') as maplibregl.GeoJSONSource | undefined;
     if (closedSrc) {
       const closed = (route.closedPathCoords || []).filter((p) => Array.isArray(p) && p.length >= 2);
+      if (this.map.getLayer('route-closed-line')) {
+        this.map.setLayoutProperty('route-closed-line', 'visibility', closed.length >= 2 ? 'visible' : 'none');
+      }
       closedSrc.setData(
         (closed.length >= 2
           ? {
@@ -1285,7 +1288,13 @@ export class CampusMapEngine {
     if (!src) return;
     if (this.currentConnectors.length === 0) {
       src.setData(EMPTY_FC as any);
+      if (this.map.getLayer('route-connector-dots')) {
+        this.map.setLayoutProperty('route-connector-dots', 'visibility', 'none');
+      }
       return;
+    }
+    if (this.map.getLayer('route-connector-dots')) {
+      this.map.setLayoutProperty('route-connector-dots', 'visibility', 'visible');
     }
 
     const currentZoom = this.map.getZoom();
@@ -1399,16 +1408,39 @@ export class CampusMapEngine {
     }
     const src = this.map?.getSource('route-moving-dots') as maplibregl.GeoJSONSource | undefined;
     src?.setData(EMPTY_FC as any);
+    if (this.map?.getLayer('route-moving-dots')) {
+      this.map.setLayoutProperty('route-moving-dots', 'visibility', 'none');
+    }
   }
 
   clearRoute() {
+    this.pendingRoute = null;
     this.currentConnectors = [];
     this.stopRouteDashAnimation();
     for (const m of this.routeMarkers) m.remove();
     this.routeMarkers = [];
-    for (const id of ['route-main', 'route-casing', 'route-rim', 'route-alternate', 'route-closed', 'route-connectors', 'route-connector-dots', 'route-moving-dots']) {
+    for (const id of [
+      'route-main',
+      'route-casing',
+      'route-rim',
+      'route-alternate',
+      'route-closed',
+      'route-connectors',
+      'route-connector-dots',
+      'route-moving-dots',
+    ]) {
       const src = this.map?.getSource(id) as maplibregl.GeoJSONSource | undefined;
       src?.setData(EMPTY_FC as any);
+    }
+    for (const layerId of [
+      'route-alternate-line',
+      'route-closed-line',
+      'route-connector-dots',
+      'route-moving-dots',
+    ]) {
+      if (this.map?.getLayer(layerId)) {
+        this.map.setLayoutProperty(layerId, 'visibility', 'none');
+      }
     }
   }
 

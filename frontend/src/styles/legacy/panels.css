@@ -3272,14 +3272,62 @@ body.gmaps-route-active .map-floating-controls {
   border: 1px solid #fca5a5 !important;
 }
 
+.admin-btn.admin-logged-in:hover,
+.admin-btn.admin-logged-in:active {
+  background: #fecaca !important;
+  color: #b91c1c !important;
+}
+
+[data-theme="dark"] .admin-btn.admin-logged-in {
+  background: rgba(220, 38, 38, 0.22) !important;
+  color: #fca5a5 !important;
+  border: 1px solid rgba(248, 113, 113, 0.55) !important;
+}
+
+[data-theme="dark"] .admin-btn.admin-logged-in:hover,
+[data-theme="dark"] .admin-btn.admin-logged-in:active {
+  background: rgba(220, 38, 38, 0.34) !important;
+  color: #fecaca !important;
+}
+
 .topbar-btn.admin-btn {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: auto;
   padding: 6px 12px;
   font-weight: 600;
   font-size: 13px;
+  white-space: nowrap;
   border-radius: 20px;
+}
+
+.admin-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #dc2626;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.2);
+}
+
+[data-theme="dark"] .admin-status-dot {
+  background: #f87171;
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.25);
+}
+
+.mobile-action-btn.admin-btn .admin-status-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #fee2e2;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .mobile-action-btn.admin-btn .admin-status-dot {
+  border-color: rgba(13, 28, 66, 0.96);
 }
 
 .admin-modal-overlay {

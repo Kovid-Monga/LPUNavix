@@ -3,7 +3,10 @@ import { useAdminBlocks } from '@/context/AdminBlocksContext';
 
 export function MobileHeader() {
   const { switchView } = useCampusApp();
-  const { openAdminPortal, isAdmin } = useAdminBlocks();
+  const { openAdminPortal, isAdmin, adminUsername } = useAdminBlocks();
+  const adminTitle = isAdmin
+    ? `Admin Portal (${adminUsername || 'Signed in'})`
+    : 'Admin Portal';
 
   return (
     <header className="mobile-app-header">
@@ -20,13 +23,15 @@ export function MobileHeader() {
         <button
           id="mobile-admin-btn"
           type="button"
-          className={`mobile-action-btn admin-btn${isAdmin ? ' is-admin' : ''}`}
-          title="Admin Portal"
+          className={`mobile-action-btn admin-btn${isAdmin ? ' admin-logged-in' : ''}`}
+          title={adminTitle}
+          aria-label={adminTitle}
           onClick={openAdminPortal}
         >
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
           </svg>
+          {isAdmin && <span className="admin-status-dot" aria-hidden="true" />}
         </button>
         <button
           type="button"

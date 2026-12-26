@@ -134,3 +134,31 @@
 [2026-12-22T21:09:28.034039+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_0cc2508c1a20] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
 [2026-12-22T21:09:28.057309+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_0cc2508c1a20] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
 [2026-12-22T21:09:28.087745+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T13:42:01.526564+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T13:42:01.537881+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_b46008554fdc] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T13:42:01.551041+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_b46008554fdc] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T13:42:01.557569+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T13:43:15.381116+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T13:43:15.409198+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_1b1cb0b2294b] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T13:43:15.423284+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_1b1cb0b2294b] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T13:43:15.430133+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T13:44:35.251557+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T13:44:35.261791+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_aa70f38e0be4] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T13:44:35.277298+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_aa70f38e0be4] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T13:44:35.284645+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T13:45:17.000605+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T13:45:17.009898+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_ee670e94fb03] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T13:45:17.025236+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_ee670e94fb03] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T13:45:17.032523+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T15:26:20.589094+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T15:26:20.612279+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_9ba088e49a94] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T15:26:20.625844+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_9ba088e49a94] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T15:26:20.632368+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T15:26:54.924611+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T15:26:54.934282+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_be7d1122af32] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T15:26:54.948253+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_be7d1122af32] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T15:26:54.955298+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked
+[2026-12-26T15:28:43.522502+00:00] [USER:admin] [ACTION:LOGIN] [BLOCK_ID:-] Logged in from testclient
+[2026-12-26T15:28:43.532387+00:00] [USER:admin] [ACTION:CREATE_BLOCK] [BLOCK_ID:blk_f56d6606da4f] Blocked segment 'Central Boulevard (East)' (node_test_1__node_test_2): Road resurfacing & cable laying
+[2026-12-26T15:28:43.547961+00:00] [USER:admin] [ACTION:DELETE_BLOCK] [BLOCK_ID:blk_f56d6606da4f] Unblocked Central Boulevard (East) (node_test_1__node_test_2)
+[2026-12-26T15:28:43.556306+00:00] [USER:admin] [ACTION:LOGOUT] [BLOCK_ID:-] Admin logged out; session revoked

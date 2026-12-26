@@ -37,23 +37,17 @@ from api.blocks import router as blocks_router
 from api.agent import router as agent_router
 from api.data_loader import get_campus_data_loader
 from api.rag import (
-    init_rag,
-    router as rag_router,
-    shutdown_rag,
-    embed_texts,
     embed_query,
+    embed_texts,
     generate_reply,
+    router as rag_router,
 )
 
 
-import threading
-import urllib.request
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize Canonical Campus Property Knowledge Graph
+    # Initialize Canonical Campus Property Knowledge Graph (fast local read, no network calls)
     get_campus_data_loader()
-    init_rag()
     yield
 
 
@@ -72,7 +66,8 @@ app.add_middleware(
 # Skip SSE streaming endpoints so chunks flush immediately without buffering.
 class StreamingSafeGZipMiddleware(GZipMiddleware):
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and scope.get("path", "").startswith("/api/agent/chat/stream"):
+        path = scope.get("path", "") if scope.get("type") == "http" else ""
+        if path.startswith("/api/agent/chat/stream") or path.startswith("/api/legacy/agent/chat/stream"):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)
@@ -119,10 +114,15 @@ def health_check():
     return {"status": "ok"}
 
 
-# Mount the Autonomous Campus Agent router (Google Gemini)
+# Mount the Autonomous Campus Agent router (Parallel Tool-Calling Gemini)
 app.include_router(agent_router)
-# Mount the Road Blocks & Admin router
+# Mount the legacy waterfall backup ONLY when explicitly enabled via .env
+if os.getenv("ENABLE_LEGACY_AGENT", "false").lower() in ("true", "1", "yes"):
+    from api.legacy.legacy_agent import router as legacy_agent_router
+    app.include_router(legacy_agent_router)
+# Mount the legacy /api/chat router (lazy-loaded on first request; never blocks boot)
 app.include_router(rag_router)
+# Mount the Road Blocks & Admin router
 app.include_router(blocks_router)
 
 

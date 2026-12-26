@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AssistantLocationCard, AssistantMapAction, AssistantMessage } from '@/types/campus';
 import { useCampusApp } from '@/context/CampusAppContext';
-import { sendAssistantMessage, type AssistantHistoryItem, type AssistantUserLocation } from '@/services/assistantApi';
+import {
+  sendAssistantMessage,
+  type AssistantHistoryItem,
+  type AssistantShownEntity,
+  type AssistantStatusStep,
+  type AssistantUserLocation,
+} from '@/services/assistantApi';
 
 const STORAGE_MESSAGES = 'lpunavix_assistant_chat_messages';
 const STORAGE_HISTORY = 'lpunavix_assistant_session_history';
 const STORAGE_LAST_ENTITY = 'lpunavix_assistant_last_entity';
+const STORAGE_LAST_SHOWN = 'lpunavix_assistant_last_shown_entities';
 
 const DEFAULT_GREETING: AssistantMessage = {
   role: 'bot',
@@ -33,6 +40,8 @@ function formatInline(text: string): string {
 function sanitizeReplyText(text: string): string {
   if (!text) return '';
   let cleaned = text.replace(/\r\n/g, '\n');
+  // Strip any CARDS: directive line immediately so it never flashes mid-stream
+  cleaned = cleaned.replace(/(?:^|\n)\s*CARDS?\s*:[^\r\n]*/gi, '');
   const cutPatterns = [
     /(?:^|\b|\n)(?:suggested\s+)?(?:follow[-\s]?up\s*)?questions?[:\s-].*$/is,
     /(?:^|\b|\n)(?:q1|q\.1|question\s*1|\[q1\])\s*[:\-)].*$/is,
@@ -105,13 +114,21 @@ export function AssistantPanel() {
   const [history, setHistory] = useState<AssistantHistoryItem[]>(loadSavedHistory);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [statusText, setStatusText] = useState('Checking campus records...');
+  const [statusSteps, setStatusSteps] = useState<AssistantStatusStep[]>([]);
   const lastEntityRef = useRef<{ id?: string; name?: string } | null>(null);
+  const lastShownRef = useRef<AssistantShownEntity[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_LAST_ENTITY);
       if (raw) lastEntityRef.current = JSON.parse(raw);
+      const rawShown = localStorage.getItem(STORAGE_LAST_SHOWN);
+      if (rawShown) {
+        const parsed = JSON.parse(rawShown);
+        if (Array.isArray(parsed)) lastShownRef.current = parsed;
+      }
     } catch {
       // ignore
     }
@@ -120,9 +137,12 @@ export function AssistantPanel() {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_MESSAGES, JSON.stringify(messages.slice(-40)));
-      localStorage.setItem(STORAGE_HISTORY, JSON.stringify(history.slice(-10)));
+      localStorage.setItem(STORAGE_HISTORY, JSON.stringify(history.slice(-12)));
       if (lastEntityRef.current) {
         localStorage.setItem(STORAGE_LAST_ENTITY, JSON.stringify(lastEntityRef.current));
+      }
+      if (lastShownRef.current.length > 0) {
+        localStorage.setItem(STORAGE_LAST_SHOWN, JSON.stringify(lastShownRef.current.slice(0, 6)));
       }
     } catch {
       // ignore
@@ -131,17 +151,19 @@ export function AssistantPanel() {
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, assistantOpen]);
+  }, [messages, assistantOpen, statusText, statusSteps]);
 
   const clearHistory = () => {
     try {
       localStorage.removeItem(STORAGE_MESSAGES);
       localStorage.removeItem(STORAGE_HISTORY);
       localStorage.removeItem(STORAGE_LAST_ENTITY);
+      localStorage.removeItem(STORAGE_LAST_SHOWN);
     } catch {
       // ignore
     }
     lastEntityRef.current = null;
+    lastShownRef.current = [];
     setMessages([DEFAULT_GREETING]);
     setHistory([]);
   };
@@ -177,6 +199,8 @@ export function AssistantPanel() {
     if (!text || sending) return;
     setInput('');
     setSending(true);
+    setStatusText('Understanding your request…');
+    setStatusSteps([]);
 
     setMessages((prev) => [...prev, { role: 'user', text }, { role: 'bot', text: '' }]);
     const nextHistory: AssistantHistoryItem[] = [...history, { role: 'user', content: text }];
@@ -185,6 +209,22 @@ export function AssistantPanel() {
     let streamedText = '';
     const revealQueue: string[] = [];
     let revealTimer: number | null = null;
+
+    const resetStreamBuffer = () => {
+      if (revealTimer) {
+        window.clearInterval(revealTimer);
+        revealTimer = null;
+      }
+      revealQueue.length = 0;
+      streamedText = '';
+      setMessages((prev) => {
+        const copy = [...prev];
+        if (copy.length > 0 && copy[copy.length - 1].role === 'bot') {
+          copy[copy.length - 1] = { ...copy[copy.length - 1], text: '' };
+        }
+        return copy;
+      });
+    };
 
     const flushQueue = () => {
       if (revealTimer) return;
@@ -214,8 +254,9 @@ export function AssistantPanel() {
       await sendAssistantMessage(
         {
           message: text,
-          history: nextHistory.slice(-10),
+          history: nextHistory.slice(-12),
           last_entity: lastEntityRef.current,
+          last_shown_entities: lastShownRef.current,
           user_location: userLocation,
         },
         (chunk) => {
@@ -229,9 +270,16 @@ export function AssistantPanel() {
           }
           revealQueue.length = 0;
 
-          const card = finalData.location_card || finalData.location_cards?.[0] || null;
-          if (card?.id || card?.title || card?.name) {
-            lastEntityRef.current = { id: card.id, name: card.title || card.name };
+          if (finalData.last_entity) {
+            lastEntityRef.current = { id: finalData.last_entity.id, name: finalData.last_entity.name };
+          } else {
+            const card = finalData.location_card || finalData.location_cards?.[0] || null;
+            if (card?.id || card?.title || card?.name) {
+              lastEntityRef.current = { id: card.id, name: card.title || card.name };
+            }
+          }
+          if (Array.isArray(finalData.last_shown_entities)) {
+            lastShownRef.current = finalData.last_shown_entities.slice(0, 6);
           }
 
           const replyText = finalData.reply || streamedText || "Sorry, I couldn't get a response right now.";
@@ -249,7 +297,16 @@ export function AssistantPanel() {
             }
             return copy;
           });
-          setHistory((prev) => [...prev, { role: 'assistant' as const, content: replyText }].slice(-10));
+          setHistory((prev) => [...prev, { role: 'assistant' as const, content: replyText }].slice(-12));
+        },
+        {
+          onStatus: (label, steps) => {
+            setStatusText(label);
+            if (Array.isArray(steps) && steps.length > 0) {
+              setStatusSteps(steps);
+            }
+          },
+          onResetText: resetStreamBuffer,
         },
       );
     } catch {
@@ -266,6 +323,7 @@ export function AssistantPanel() {
       });
     } finally {
       setSending(false);
+      setStatusSteps([]);
     }
   };
 
@@ -275,8 +333,8 @@ export function AssistantPanel() {
       <div className="assistant-actions">
         {actions.map((act, ai) => {
           if (act.action_type === 'SET_DIRECTIONS') {
-            const dest = (act.end as { label?: string } | undefined)?.label || act.label || 'Destination';
-            const origin = (act.start as { label?: string } | undefined)?.label || null;
+            const dest = act.end?.label || act.end?.name || act.label || 'Destination';
+            const origin = act.start?.label || act.start?.name || null;
             return (
               <button
                 key={ai}
@@ -417,13 +475,28 @@ export function AssistantPanel() {
             return (
               <div key={idx} className="assistant-msg assistant-msg--bot assistant-msg--typing">
                 <div className="assistant-typing-container">
-                  <span className="assistant-typing-label">Checking campus records...</span>
+                  <span className="assistant-typing-label">{statusText}</span>
                   <span className="assistant-typing-dots">
                     <span className="typing-dot"></span>
                     <span className="typing-dot"></span>
                     <span className="typing-dot"></span>
                   </span>
                 </div>
+                {statusSteps.length > 1 && (
+                  <ul className="assistant-status-steps" aria-live="polite">
+                    {statusSteps.map((step) => (
+                      <li
+                        key={step.key}
+                        className={`assistant-status-step${step.done ? ' assistant-status-step--done' : ''}`}
+                      >
+                        <span className="assistant-status-step-icon" aria-hidden="true">
+                          {step.done ? '✓' : '•'}
+                        </span>
+                        <span>{step.done ? step.label.replace(/…$/, '') : step.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             );
           }

@@ -12,10 +12,22 @@ export interface AssistantUserLocation {
   consented: boolean;
 }
 
+export interface AssistantShownEntity {
+  id?: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  location?: string;
+  hours?: string;
+  code?: string;
+  coordinates?: [number, number] | null;
+}
+
 export interface AssistantChatPayload {
   message: string;
   history: AssistantHistoryItem[];
   last_entity?: { id?: string; name?: string } | null;
+  last_shown_entities?: AssistantShownEntity[] | null;
   user_location?: AssistantUserLocation | null;
 }
 
@@ -25,17 +37,36 @@ export interface AssistantFinalPayload {
   suggestions?: string[];
   location_card?: AssistantLocationCard | null;
   location_cards?: AssistantLocationCard[] | null;
+  last_entity?: AssistantShownEntity | null;
+  last_shown_entities?: AssistantShownEntity[] | null;
+}
+
+export interface AssistantStatusStep {
+  key: string;
+  label: string;
+  done: boolean;
+}
+
+export interface AssistantStreamCallbacks {
+  onChunk: (token: string) => void;
+  onFinal: (data: AssistantFinalPayload) => void;
+  onStatus?: (text: string, steps?: AssistantStatusStep[]) => void;
+  onResetText?: () => void;
 }
 
 /**
- * Streams reply from the UNTOUCHED FastAPI chatbot endpoint (/api/agent/chat/stream),
- * falling back to /api/agent/chat and /api/chat exactly like js/assistant.js.
+ * Streams reply from the new Tool-Calling FastAPI endpoint (/api/agent/chat/stream),
+ * falling back only to /api/agent/chat (never to legacy /api/chat).
  */
 export async function sendAssistantMessage(
   payload: AssistantChatPayload,
   onChunk: (token: string) => void,
   onFinal: (data: AssistantFinalPayload) => void,
+  extra?: Pick<AssistantStreamCallbacks, 'onStatus' | 'onResetText'>,
 ): Promise<boolean> {
+  const onStatus = extra?.onStatus;
+  const onResetText = extra?.onResetText;
+
   try {
     const streamRes = await fetch('/api/agent/chat/stream', {
       method: 'POST',
@@ -64,7 +95,12 @@ export async function sendAssistantMessage(
             if (!jsonStr || jsonStr === '[DONE]') continue;
             try {
               const evt = JSON.parse(jsonStr);
-              if (evt.type === 'chunk' && typeof evt.text === 'string') {
+              if (evt.type === 'status' && typeof evt.text === 'string') {
+                const steps = Array.isArray(evt.steps) ? (evt.steps as AssistantStatusStep[]) : undefined;
+                onStatus?.(evt.text, steps);
+              } else if (evt.type === 'reset_text') {
+                onResetText?.();
+              } else if (evt.type === 'chunk' && typeof evt.text === 'string') {
                 onChunk(evt.text);
               } else if (evt.type === 'token' && typeof evt.content === 'string') {
                 onChunk(evt.content);
@@ -77,6 +113,8 @@ export async function sendAssistantMessage(
                   suggestions: d.suggestions || [],
                   location_card: d.location_card || null,
                   location_cards: d.location_cards || null,
+                  last_entity: d.last_entity || null,
+                  last_shown_entities: d.last_shown_entities || null,
                 });
               } else if (evt.reply && !evt.type) {
                 receivedFinal = true;
@@ -86,6 +124,8 @@ export async function sendAssistantMessage(
                   suggestions: evt.suggestions || [],
                   location_card: evt.location_card || null,
                   location_cards: evt.location_cards || null,
+                  last_entity: evt.last_entity || null,
+                  last_shown_entities: evt.last_shown_entities || null,
                 });
               }
             } catch {
@@ -98,48 +138,25 @@ export async function sendAssistantMessage(
       if (receivedFinal) return true;
     }
   } catch {
-    // fall through to non-streaming endpoints
+    // fall through to non-streaming /api/agent/chat
   }
 
-  // Fallback 1: /api/agent/chat
-  try {
-    const res = await fetch('/api/agent/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      onFinal({
-        reply: data.reply || '',
-        actions: data.actions || [],
-        suggestions: data.suggestions || [],
-        location_card: data.location_card || null,
-        location_cards: data.location_cards || null,
-      });
-      return true;
-    }
-  } catch {
-    // fall through to legacy /api/chat
-  }
-
-  // Fallback 2: legacy /api/chat
-  const legacyRes = await fetch('/api/chat', {
+  // Fallback: non-streaming /api/agent/chat (same new tool-calling backend)
+  const res = await fetch('/api/agent/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: payload.message,
-      history: payload.history,
-      lastEntity: payload.last_entity || undefined,
-    }),
+    body: JSON.stringify(payload),
   });
-  if (!legacyRes.ok) throw new Error(`Assistant HTTP ${legacyRes.status}`);
-  const data = await legacyRes.json();
+  if (!res.ok) throw new Error(`Assistant HTTP ${res.status}`);
+  const data = await res.json();
   onFinal({
     reply: data.reply || '',
-    actions: [],
-    suggestions: data.chips || [],
-    location_card: data.locationId ? { id: data.locationId, name: data.title } : null,
+    actions: data.actions || [],
+    suggestions: data.suggestions || [],
+    location_card: data.location_card || null,
+    location_cards: data.location_cards || null,
+    last_entity: data.last_entity || null,
+    last_shown_entities: data.last_shown_entities || null,
   });
   return true;
 }

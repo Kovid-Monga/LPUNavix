@@ -152,8 +152,8 @@ export interface AssistantMapAction {
   action_type: 'SET_DIRECTIONS' | 'FLY_TO_LOCATION' | 'SET_MAP_VIEW' | 'HIGHLIGHT_KART';
   coordinates?: LatLng;
   label?: string;
-  start?: { name?: string; coords?: LatLng; id?: string };
-  end?: { name?: string; coords?: LatLng; id?: string };
+  start?: { name?: string; label?: string; coords?: LatLng; lat?: number; lng?: number; id?: string } | null;
+  end?: { name?: string; label?: string; coords?: LatLng; lat?: number; lng?: number; id?: string } | null;
   stops?: string[];
   auto_execute?: boolean;
 }

@@ -191,8 +191,8 @@ var CAMPUS_LOCATIONS = window.CAMPUS_LOCATIONS = [
     lng: 75.70693781562309,
     floor: "Ground Level",
     facilities: ["Green Space", "Seating Area"],
-    tags: ["baldev raj mittal park", "park", "garden", "green space"],
-    desc: "Baldev Raj Mittal Park on the LPU campus.",
+    tags: ["baldev raj mittal park", "park", "garden", "green space", "peaceful", "quiet", "calm", "relax", "seating"],
+    desc: "Baldev Raj Mittal Park on the LPU campus. Open green space with seating areas for relaxing and spending quiet, peaceful time outdoors.",
     hours: "Open on Campus Schedule",
     phone: "",
     image: ""

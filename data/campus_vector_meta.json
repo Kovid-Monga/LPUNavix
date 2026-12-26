@@ -481,8 +481,8 @@
       "source_id": "baldev-raj-mittal-park",
       "name": "Baldev Raj Mittal Park",
       "category": "others",
-      "text_hash": "39cfaa4f2da91333c92dc91f4c751648ff2179b700aceda06ff6b49cbbbfaf13",
-      "text": "Name: Baldev Raj Mittal Park | Type: Park | Category: others | Floor: Ground Level | Description: Baldev Raj Mittal Park on the LPU campus. | Facilities: Green Space, Seating Area | Tags: baldev raj mittal park, park, garden, green space | Hours: Open on Campus Schedule",
+      "text_hash": "0209a0fc2d7de5fce10d61a83c866cf51aac9c919c15a1104b73a37ee3a7a425",
+      "text": "Name: Baldev Raj Mittal Park | Type: Park | Category: others | Floor: Ground Level | Description: Baldev Raj Mittal Park on the LPU campus. Open green space with seating areas for relaxing and spending quiet, peaceful time outdoors. | Facilities: Green Space, Seating Area | Tags: baldev raj mittal park, park, garden, green space, peaceful, quiet, calm, relax, seating | Hours: Open on Campus Schedule",
       "data": {
         "id": "baldev-raj-mittal-park",
         "name": "Baldev Raj Mittal Park",
@@ -501,9 +501,14 @@
           "baldev raj mittal park",
           "park",
           "garden",
-          "green space"
+          "green space",
+          "peaceful",
+          "quiet",
+          "calm",
+          "relax",
+          "seating"
         ],
-        "desc": "Baldev Raj Mittal Park on the LPU campus.",
+        "desc": "Baldev Raj Mittal Park on the LPU campus. Open green space with seating areas for relaxing and spending quiet, peaceful time outdoors.",
         "hours": "Open on Campus Schedule",
         "phone": "",
         "image": "",

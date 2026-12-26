@@ -25,13 +25,14 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import math
 import re
 import time
 from typing import Any, Dict, Generator, List, Literal, Optional, Set, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 import api.gemini_client as gemini_client
 from api.campus_tools import (
@@ -64,10 +65,24 @@ MAX_TURN_CHARS = 1200
 
 
 class UserLocation(BaseModel):
-    lat: float
-    lng: float
-    accuracy_m: Optional[float] = None
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lng: float = Field(..., ge=-180.0, le=180.0)
+    accuracy_m: Optional[float] = Field(default=None, ge=0.0)
     consented: bool = True
+
+    @field_validator("lat", "lng")
+    @classmethod
+    def _validate_finite_coord(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Coordinate must be a finite number.")
+        return v
+
+    @field_validator("accuracy_m")
+    @classmethod
+    def _validate_finite_accuracy(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Accuracy must be a finite number.")
+        return v
 
 
 class MapAction(BaseModel):
@@ -318,11 +333,14 @@ def _build_route_card(
     legs = route_meta.get("legs") or []
 
     subtitle_parts: List[str] = []
-    if total_m:
-        subtitle_parts.append(f"~{round(float(total_m))}m straight-line")
-    if walk_min:
-        subtitle_parts.append(f"~{int(walk_min)} min walk")
-    subtitle = " · ".join(subtitle_parts) if subtitle_parts else "Campus Route"
+    if route_meta.get("origin_required"):
+        subtitle = "Pick your starting point on map"
+    else:
+        if total_m:
+            subtitle_parts.append(f"~{round(float(total_m))}m straight-line")
+        if walk_min:
+            subtitle_parts.append(f"~{int(walk_min)} min walk")
+        subtitle = " · ".join(subtitle_parts) if subtitle_parts else "Campus Route"
 
     if len(legs) > 1:
         leg_strs = [f"{leg['from']} → {leg['to']} (~{leg['distance_m']}m)" for leg in legs if leg.get("from") and leg.get("to")]

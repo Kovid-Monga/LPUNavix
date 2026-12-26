@@ -310,6 +310,108 @@ def _raw_record_for_id(eid: str, dl: CampusDataLoader) -> Tuple[Optional[str], O
     return None, None
 
 
+def _extract_strict_numbered_target(query: str) -> Optional[Tuple[str, str, str]]:
+    """
+    Detects standalone numbered campus identifiers such as 'block 10', 'b14', 'bh-4', 'gh 9'.
+    Returns (kind, canonical_id, display_label) where kind is 'block' or 'hostel', or None
+    for natural/multi-word queries (e.g. 'block 26 tuck shop', 'block 34 room 202').
+    """
+    q_norm = _normalize_text(query).lower()
+    if not q_norm:
+        return None
+    # Strip harmless surrounding question/navigation filler words so 'where is block 10?' is caught too
+    tokens = [
+        t for t in q_norm.split()
+        if t not in {
+            "where", "is", "are", "the", "find", "show", "me", "locate", "on", "map",
+            "go", "to", "directions", "direction", "for", "please", "tell", "about",
+            "what", "which", "get", "take", "campus", "lpu",
+        }
+    ]
+    core = " ".join(tokens).strip()
+    if not core:
+        return None
+
+    m_blk = re.match(r"^(?:block|blok|b)[\s\-]*(\d{1,3})$", core, re.I)
+    if m_blk:
+        num = int(m_blk.group(1))
+        return ("block", f"block-{num}", f"Block {num}")
+
+    m_hos = re.match(r"^(bh|gh|bs|gs)[\s\-]*(\d{1,2})$", core, re.I)
+    if m_hos:
+        prefix = m_hos.group(1).lower()
+        num = int(m_hos.group(2))
+        return ("hostel", f"{prefix}-{num}", f"{prefix.upper()}-{num}")
+
+    return None
+
+
+def _verified_numbered_list(kind: str, dl: CampusDataLoader) -> str:
+    """Builds the list of real verified block/hostel labels dynamically from js/data.js."""
+    if kind == "block":
+        nums = sorted({
+            int(m.group(1))
+            for loc in dl.locations
+            for m in [re.match(r"^block[-_](\d+)(?:[-_]|$)", str(loc.get("id", "")).lower())]
+            if m
+        })
+        return ", ".join(str(n) for n in nums)
+    ids = sorted(
+        str(loc.get("id", "")).upper()
+        for loc in dl.locations
+        if re.match(r"^(bh|gh|bs|gs)-\d+$", str(loc.get("id", "")).lower())
+    )
+    return ", ".join(ids)
+
+
+def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
+    """Safely converts LLM-supplied tool numeric args without crashing on None/strings/bools."""
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(parsed, hi))
+
+
+def _query_matches_candidate_lexically(query: str, ent: Dict[str, Any], dl: CampusDataLoader) -> bool:
+    """
+    Guards concrete route/endpoint resolution against pure semantic substitutions
+    (e.g. 'swimming pool' -> 'Sports Complex' when no pool exists in js/data.js),
+    while still allowing genuine typos (e.g. 'unipoliss', 'shnti dvi mitl auditorm').
+    """
+    q_tokens = [t for t in _content_tokens(query) if len(t) >= 3]
+    if not q_tokens:
+        return True
+    _, rec = _raw_record_for_id(ent.get("id", ""), dl)
+    src = rec or ent
+    tags = src.get("tags") if isinstance(src.get("tags"), list) else []
+    facs = src.get("facilities") if isinstance(src.get("facilities"), list) else []
+    text = " ".join(
+        str(x)
+        for x in [
+            src.get("id", ""),
+            src.get("name", ""),
+            src.get("type", ""),
+            src.get("desc", ""),
+            " ".join(str(t) for t in tags),
+            " ".join(str(f) for f in facs),
+        ]
+    ).lower()
+    words = re.findall(r"[a-z0-9]+", text)
+    for tok in q_tokens:
+        if any(ch.isdigit() for ch in tok):
+            if re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", text):
+                return True
+        elif tok in text:
+            return True
+        elif len(tok) >= 4:
+            if any(SequenceMatcher(None, tok, w).ratio() >= 0.72 for w in words if abs(len(w) - len(tok)) <= 2):
+                return True
+    return False
+
+
 def stage_a_search(
     query: str,
     dl: CampusDataLoader,
@@ -328,6 +430,21 @@ def stage_a_search(
     q_norm = _normalize_text(q_raw)
     q_tokens = _content_tokens(q_raw)
     excluded = {str(x).strip().lower() for x in (exclude_ids or set()) if x}
+
+    # Strict exact-only check for standalone numbered blocks/hostels (e.g. 'block 10', 'bh-4')
+    # so non-existent IDs NEVER fuzzy-match 'block-1', 'block-29', or 'bh-1'.
+    strict_target = _extract_strict_numbered_target(q_raw)
+    if strict_target:
+        _, canon_id, _ = strict_target
+        if canon_id in excluded:
+            return [], False
+        coll, rec = _raw_record_for_id(canon_id, dl)
+        if rec is None:
+            return [], False
+        ent = _format_entity_dict(rec, coll or "", dl)
+        if not _matches_category(ent, rec, category):
+            return [], False
+        return [(ent, 1.0)], True
 
     # Pre-check structured identifiers
     uid_m = re.search(r"\b(\d{5})\b", q_raw)
@@ -433,13 +550,19 @@ def stage_a_search(
         if q_tokens:
             hits = 0.0
             for tok in q_tokens:
-                if tok in searchable:
+                is_num_tok = any(ch.isdigit() for ch in tok)
+                matched_tok = (
+                    bool(re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", searchable))
+                    if is_num_tok
+                    else (tok in searchable)
+                )
+                if matched_tok:
                     # Prefer whole-word hit in name/tags
                     if tok in name_norm.split() or any(tok in str(t).lower().split() for t in tags):
                         hits += 1.0
                     else:
                         hits += 0.75
-                elif len(tok) >= 4:
+                elif not is_num_tok and len(tok) >= 4:
                     best_w = max(
                         (SequenceMatcher(None, tok, w).ratio() for w in searchable_words if abs(len(w) - len(tok)) <= 2),
                         default=0.0,
@@ -502,9 +625,28 @@ def search_campus(
         }
 
     excluded = {str(x).strip().lower() for x in (exclude_ids or []) if x}
-    top_k = max(1, min(int(top_k or 5), 10))
+    top_k = _safe_int(top_k, default=5, lo=1, hi=10)
 
     stage_a, has_exact = stage_a_search(q_clean, dl, category=category, exclude_ids=excluded, top_k=max(top_k, 8))
+
+    # Strict numbered target miss (e.g. 'block 10', 'bh-4'): skip Stage B embeddings completely
+    # so non-existent blocks/hostels never pull a nearby block/hostel via semantic similarity.
+    strict_target = _extract_strict_numbered_target(q_clean)
+    if strict_target and not stage_a:
+        kind, _, label = strict_target
+        verified = _verified_numbered_list(kind, dl)
+        noun = "block" if kind == "block" else "hostel/studio"
+        return {
+            "query": q_clean,
+            "mode": "strict_miss",
+            "count": 0,
+            "results": [],
+            "note": (
+                f"{label} does not exist in official LPU campus records "
+                f"(verified {noun} records: {verified}). "
+                "Tell the user clearly that this location was not found; do not substitute a different block or hostel."
+            ),
+        }
 
     # Short-circuit: confident exact hit skips Gemini embedding call completely!
     if has_exact or not allow_vector:
@@ -625,12 +767,11 @@ def _resolve_reference_point(
     """
     ref = (reference_place or "").strip()
     if ref and not re.search(r"^(?:my|current|your|user)(?:\s+location)?$|^here$", ref.lower()):
-        res = search_campus(ref, dl, top_k=1, allow_vector=False)
-        if res["results"]:
-            ent = res["results"][0]
-            coords = ent.get("coordinates")
-            if coords:
-                return coords, ent["name"], True, ""
+        stage_a_hits, has_exact = stage_a_search(ref, dl, top_k=1)
+        if stage_a_hits:
+            ent, score = stage_a_hits[0]
+            if (has_exact or score >= 0.70) and ent.get("coordinates"):
+                return ent["coordinates"], ent["name"], True, ""
         return None, ref, True, ""
 
     if user_location and user_location.get("consented", True):
@@ -662,7 +803,7 @@ def find_nearest(
     limit: int = 3,
 ) -> Dict[str, Any]:
     """Finds closest campus locations by Haversine distance from user GPS (or Main Gate when off-campus) or another campus place."""
-    limit = max(1, min(int(limit or 3), 5))
+    limit = _safe_int(limit, default=3, lo=1, hi=5)
     excluded = {str(x).strip().lower() for x in (exclude_ids or []) if x}
     ref_coords, ref_label, on_campus, notice = _resolve_reference_point(
         reference_place, dl, user_location, redirect_outside_to_gate=True
@@ -737,19 +878,43 @@ def get_entity_details(entity_id_or_name: str, dl: CampusDataLoader) -> Dict[str
 
     coll, rec = _raw_record_for_id(raw_query, dl)
     if rec is None:
-        m_blk = re.match(r"^(?:block[\s\-]*)?(\d{1,2})$", raw_query.lower())
-        if m_blk:
-            rec = dl.blocks_by_number.get(m_blk.group(1)) or dl.blocks_by_id.get(f"block-{m_blk.group(1)}")
-            coll = "CAMPUS_LOCATIONS" if rec else None
+        strict_target = _extract_strict_numbered_target(raw_query)
+        if strict_target:
+            kind, canon_id, label = strict_target
+            coll, rec = _raw_record_for_id(canon_id, dl)
+            if rec is None:
+                verified = _verified_numbered_list(kind, dl)
+                noun = "block" if kind == "block" else "hostel/studio"
+                return {
+                    "found": False,
+                    "query": raw_query,
+                    "error": f"The location you provided could not be found in campus records: {label}.",
+                    "note": f"Verified {noun} records: {verified}.",
+                }
+        else:
+            m_blk = re.match(r"^(\d{1,3})$", raw_query.lower())
+            if m_blk:
+                rec = dl.blocks_by_number.get(m_blk.group(1)) or dl.blocks_by_id.get(f"block-{m_blk.group(1)}")
+                coll = "CAMPUS_LOCATIONS" if rec else None
+                if rec is None:
+                    verified = _verified_numbered_list("block", dl)
+                    return {
+                        "found": False,
+                        "query": raw_query,
+                        "error": f"The location you provided could not be found in campus records: Block {int(m_blk.group(1))}.",
+                        "note": f"Verified block records: {verified}.",
+                    }
     if rec is None:
-        hits = search_campus(raw_query, dl, top_k=1, allow_vector=False)["results"]
-        if hits:
-            coll, rec = _raw_record_for_id(hits[0]["id"], dl)
+        stage_a_hits, has_exact = stage_a_search(raw_query, dl, top_k=1)
+        if stage_a_hits:
+            ent, score = stage_a_hits[0]
+            if has_exact or score >= 0.70:
+                coll, rec = _raw_record_for_id(ent["id"], dl)
     if rec is None:
         return {
             "found": False,
             "query": raw_query,
-            "error": f"No verified campus record found for '{raw_query}'.",
+            "error": f"The location you provided could not be found in campus records: {raw_query}.",
         }
 
     entity = _format_entity_dict(rec, coll or "", dl)
@@ -889,42 +1054,81 @@ def create_route(
     stops: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Resolves origin, destination, and optional stops to verified campus coordinates, computes leg distances, and builds a SET_DIRECTIONS action."""
-    def _resolve_endpoint(label: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    def _resolve_endpoint(label: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
+        """Returns (endpoint_dict, entity_dict, is_gps_keyword)."""
         clean = (label or "").strip()
         if not clean or re.search(r"\b(?:my|current|your)\s+location\b|^here$|^me$", clean.lower()):
             if user_location and user_location.get("consented", True):
                 lat, lng = user_location.get("lat"), user_location.get("lng")
                 if lat is not None and lng is not None:
-                    return {"lat": float(lat), "lng": float(lng), "label": "Your Location"}, None
-            return None, None
+                    return {"lat": float(lat), "lng": float(lng), "label": "Your Location"}, None, True
+            return None, None, True
+
+        # Check Stage A first with strict/confidence guard (keeps typos like 'unimol' working!)
+        strict_target = _extract_strict_numbered_target(clean)
+        stage_a_hits, has_exact = stage_a_search(clean, dl, top_k=1)
+        if strict_target:
+            if stage_a_hits and has_exact and stage_a_hits[0][0].get("coordinates"):
+                ent = stage_a_hits[0][0]
+                return {"lat": ent["coordinates"][0], "lng": ent["coordinates"][1], "label": ent["name"]}, ent, False
+            return None, None, False
+        if stage_a_hits and (has_exact or stage_a_hits[0][1] >= 0.70) and stage_a_hits[0][0].get("coordinates"):
+            ent = stage_a_hits[0][0]
+            return {"lat": ent["coordinates"][0], "lng": ent["coordinates"][1], "label": ent["name"]}, ent, False
+
+        # Fall back to hybrid vector search only when lexically plausible (blocks 'swimming pool' -> 'Sports Complex')
         hits = search_campus(clean, dl, top_k=1, allow_vector=True)["results"]
-        if hits and hits[0].get("coordinates"):
+        if hits and hits[0].get("coordinates") and _query_matches_candidate_lexically(clean, hits[0], dl):
             ent = hits[0]
-            return {"lat": ent["coordinates"][0], "lng": ent["coordinates"][1], "label": ent["name"]}, ent
-        return None, None
+            return {"lat": ent["coordinates"][0], "lng": ent["coordinates"][1], "label": ent["name"]}, ent, False
+        return None, None, False
 
-    orig_ep, orig_ent = _resolve_endpoint(origin)
-    dest_ep, dest_ent = _resolve_endpoint(destination)
+    orig_ep, orig_ent, orig_is_gps = _resolve_endpoint(origin)
+    dest_ep, dest_ent, dest_is_gps = _resolve_endpoint(destination)
 
-    if not dest_ep:
-        return {"ok": False, "error": f"Could not find destination '{destination}' in campus records."}
+    if not orig_is_gps and not orig_ep:
+        return {
+            "ok": False,
+            "error": f"The location you provided could not be found in campus records: {origin}.",
+        }
+
+    if dest_is_gps or not dest_ep:
+        return {
+            "ok": False,
+            "error": f"The location you provided could not be found in campus records: {destination}.",
+        }
+
+    safe_stops: List[str] = []
+    if isinstance(stops, list):
+        safe_stops = [str(s).strip() for s in stops if isinstance(s, (str, int, float)) and str(s).strip()][:3]
 
     resolved_stop_eps: List[Dict[str, Any]] = []
     resolved_stops: List[str] = []
     stop_entities: List[Dict[str, Any]] = []
-    for s in (stops or [])[:3]:
-        s_ep, s_ent = _resolve_endpoint(s)
-        if s_ep:
+    unresolved_stops: List[str] = []
+    for s in safe_stops:
+        s_ep, s_ent, s_is_gps = _resolve_endpoint(s)
+        if not s_is_gps and s_ep:
             resolved_stop_eps.append(s_ep)
             resolved_stops.append(s_ep["label"])
             if s_ent:
                 stop_entities.append(s_ent)
         else:
-            resolved_stops.append(str(s).strip())
+            unresolved_stops.append(s)
+
+    # Option A (strict): reject route if any requested stop does not exist in js/data.js
+    if unresolved_stops:
+        missing_txt = ", ".join(unresolved_stops)
+        return {
+            "ok": False,
+            "unresolved_stops": unresolved_stops,
+            "error": f"The location you provided could not be found in campus records: {missing_txt}.",
+        }
 
     on_campus = True
     notice = ""
     redirected_to_gate = False
+    origin_required = orig_ep is None
     if orig_ep and orig_ep["label"] == "Your Location":
         on_campus = is_user_on_campus(orig_ep["lat"], orig_ep["lng"])
         if not on_campus:
@@ -937,6 +1141,19 @@ def create_route(
                     orig_ep = {"lat": mg_coords[0], "lng": mg_coords[1], "label": mg_label}
                     redirected_to_gate = True
                     notice = f"{OUTSIDE_CAMPUS_NOTICE} Route below starts from {mg_label}."
+
+    # Guard against meaningless A -> A self-routes when there are no stops
+    if orig_ep and not resolved_stop_eps:
+        same_id = bool(orig_ent and dest_ent and str(orig_ent.get("id", "")).lower() == str(dest_ent.get("id", "")).lower())
+        same_coords = haversine_distance_m(orig_ep["lat"], orig_ep["lng"], dest_ep["lat"], dest_ep["lng"]) < 5.0
+        if same_id or same_coords:
+            return {
+                "ok": True,
+                "same_location": True,
+                "origin": orig_ep["label"],
+                "destination": dest_ep["label"],
+                "note": "Origin and destination are the same place, so no route is needed.",
+            }
 
     # Compute Haversine straight-line leg distances + rough campus walk estimate
     waypoints: List[Dict[str, Any]] = []
@@ -958,7 +1175,7 @@ def create_route(
         })
 
     # ~1.25 walkway detour factor at ~75 m/min brisk campus walk (~1.0 m/s effective)
-    est_walk_min = max(1, round((total_distance_m * 1.25) / 75)) if total_distance_m > 0 else 0
+    est_walk_min = max(1, round((total_distance_m * 1.25) / 75)) if (not origin_required and total_distance_m > 0) else 0
 
     route_parts = [_short_place_label(orig_ep["label"])] if orig_ep else []
     route_parts.extend(_short_place_label(s) for s in resolved_stops)
@@ -968,12 +1185,13 @@ def create_route(
     route_card_meta = {
         "title": route_title,
         "origin_label": orig_ep["label"] if orig_ep else None,
+        "origin_required": origin_required,
         "destination_label": dest_ep["label"],
         "destination_id": (dest_ent or {}).get("id"),
         "stops": resolved_stops,
         "legs": legs,
-        "total_distance_m": total_distance_m,
-        "est_walk_min": est_walk_min,
+        "total_distance_m": None if origin_required else total_distance_m,
+        "est_walk_min": None if origin_required else est_walk_min,
         "redirected_to_main_gate": redirected_to_gate,
     }
 
@@ -989,12 +1207,17 @@ def create_route(
         "ok": True,
         "route_title": route_title,
         "origin": orig_ep["label"] if orig_ep else "User to select starting point on map",
+        "origin_required": origin_required,
         "destination": dest_ep["label"],
         "stops": resolved_stops,
         "legs": legs,
-        "total_distance_m": total_distance_m,
-        "est_walk_min": est_walk_min,
-        "distance_note": "Distances are straight-line estimates; actual walking path on map may be slightly longer.",
+        "total_distance_m": None if origin_required else total_distance_m,
+        "est_walk_min": None if origin_required else est_walk_min,
+        "distance_note": (
+            "Starting point is missing; ask user to pick their starting point on the map or enable GPS."
+            if origin_required
+            else "Distances are straight-line estimates; actual walking path on map may be slightly longer."
+        ),
         "on_campus": on_campus,
         "redirected_to_main_gate": redirected_to_gate,
         "outside_campus_notice": notice,
@@ -1109,24 +1332,28 @@ def execute_tool(
 
     try:
         if name == "search_campus":
+            raw_excl = a.get("exclude_ids")
+            excl = [str(x) for x in raw_excl if isinstance(x, (str, int, float))] if isinstance(raw_excl, list) else None
             res = search_campus(
-                query=str(a.get("query", "")),
+                query=str(a.get("query") or ""),
                 dl=dl,
                 category=a.get("category"),
-                exclude_ids=a.get("exclude_ids"),
-                top_k=int(a.get("top_k", 5)),
+                exclude_ids=excl,
+                top_k=_safe_int(a.get("top_k", 5), default=5, lo=1, hi=10),
             )
             entities.extend(res.get("results", []))
             return res, entities, actions
 
         if name == "find_nearest":
+            raw_excl = a.get("exclude_ids")
+            excl = [str(x) for x in raw_excl if isinstance(x, (str, int, float))] if isinstance(raw_excl, list) else None
             res = find_nearest(
                 dl=dl,
                 user_location=user_location,
                 category=a.get("category"),
                 reference_place=a.get("reference_place"),
-                exclude_ids=a.get("exclude_ids"),
-                limit=int(a.get("limit", 3)),
+                exclude_ids=excl,
+                limit=_safe_int(a.get("limit", 3), default=3, lo=1, hi=5),
             )
             entities.extend(res.get("results", []))
             return res, entities, actions
